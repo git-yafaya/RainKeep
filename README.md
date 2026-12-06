@@ -22,6 +22,8 @@
   <img src="docs/images/main-zh.png" width="800" alt="拾雨主窗口">
 </p>
 
+https://github.com/user-attachments/assets/73f4304a-95b8-45bb-af5c-0368590df9e2
+
 ## 特点
 
 - **多线程下载**: 服务器支持时分段下载; 先下完的线程会分担剩余最长的分段
