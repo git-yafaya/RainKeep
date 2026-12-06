@@ -49,9 +49,26 @@ async function flashBadge() {
   }
 }
 
-// 取消后只传递目标站点的 Cookie 和文件名，不传本机目录。
+// onCreated 时浏览器可能还没定下保存路径（「另存为」对话框还开着），等它定下或下载结束。
+function settledPath(item) {
+  if (item.filename) return Promise.resolve(item.filename);
+  return new Promise((resolve) => {
+    const listener = (delta) => {
+      if (delta.id !== item.id || (!delta.filename?.current && !delta.state)) return;
+      chrome.downloads.onChanged.removeListener(listener);
+      resolve(delta.filename?.current || "");
+    };
+    chrome.downloads.onChanged.addListener(listener);
+  });
+}
+
+// 取消后只传递目标站点的 Cookie、文件名和用户选的保存文件夹。
 async function takeOver(item) {
   if (item.incognito) return;
+  const path = await settledPath(item);
+  const [settled] = await chrome.downloads.search({ id: item.id });
+  if (!settled) return;
+  item = settled;
   const url = item.finalUrl || item.url;
   if (!/^https?:\/\//i.test(item.url) || !/^https?:\/\//i.test(url) ||
       item.state !== "in_progress" || await isBrowserRetry(item)) return;
@@ -68,7 +85,8 @@ async function takeOver(item) {
     const response = await chrome.runtime.sendNativeMessage(hostName, {
       url,
       referrer: item.referrer || undefined,
-      filename: item.filename?.split("/").pop() || undefined,
+      filename: path.split("/").pop() || undefined,
+      directory: path.slice(0, path.lastIndexOf("/")) || undefined,
       cookies: cookies.map(({ name, value }) => name + "=" + value).join("; ") || undefined,
       userAgent: navigator.userAgent,
     });

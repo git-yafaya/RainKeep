@@ -157,7 +157,9 @@ struct TaskRow: View {
             }
             Divider()
         }
-        Button(language.pick("从列表移除", "Remove from List")) { store.remove(item.id) }
+        if !store.isMirrored(item) {
+            Button(language.pick("从列表移除", "Remove from List")) { store.remove(item.id) }
+        }
         Button(language.pick("删除…", "Delete…"), role: .destructive) { store.pendingDelete = item.id }
     }
 

@@ -14,6 +14,11 @@ extension DownloadStore {
               FileManager.default.isExecutableFile(atPath: host.path) else { return }
         do {
             _ = try BrowserHost.install(hostPath: host, support: support)
+            // 连接过的扩展跟着 App 一起更新，浏览器重启后用上新版
+            if let source = Bundle.main.url(forResource: "ChromeExtension", withExtension: nil),
+               let target = extensionTarget, FileManager.default.fileExists(atPath: target.path) {
+                _ = try placeExtension(from: source)
+            }
         } catch {
             showToast(language.pick("注册浏览器通讯组件失败：", "Couldn't register the native messaging host: ") + error.localizedDescription)
         }
@@ -77,12 +82,14 @@ extension DownloadStore {
 
     /// 放到 Application Support/Rainkeep 下的「拾雨扩展.bundle」：浏览器一直从这里加载，不放下载文件夹，免得清理下载时被删；
     /// .bundle 让访达把它显示成一个整体、双击打不开，用户只能整个拖进浏览器。目录归拾雨自己管，同名的直接覆盖
+    private var extensionTarget: URL? {
+        Self.support?.appending(path: "Rainkeep/" + language.pick("拾雨扩展", "Rainkeep Extension") + ".bundle")
+    }
+
     private func placeExtension(from source: URL) throws -> URL {
-        guard let support = Self.support else { throw CocoaError(.fileNoSuchFile) }
+        guard let target = extensionTarget else { throw CocoaError(.fileNoSuchFile) }
         let files = FileManager.default
-        let root = support.appending(path: "Rainkeep", directoryHint: .isDirectory)
-        let target = root.appending(path: language.pick("拾雨扩展", "Rainkeep Extension") + ".bundle")
-        try files.createDirectory(at: root, withIntermediateDirectories: true)
+        try files.createDirectory(at: target.deletingLastPathComponent(), withIntermediateDirectories: true)
         let staged = files.temporaryDirectory.appending(path: UUID().uuidString)
         try files.copyItem(at: source, to: staged)
         if files.fileExists(atPath: target.path) {

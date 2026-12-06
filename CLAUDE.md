@@ -37,6 +37,8 @@ DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer swift test
 - 文件名三个来源, 优先级从高到低: 浏览器给的名字 → 下完后服务器响应头 `Content-Disposition` 给的名字 (只替换从链接猜的名字, `guessedName`) → 链接. 签名下载地址 (GitHub Release, S3, Azure) 的真名藏在 `rscd` / `response-content-disposition` / `b2ContentDisposition` (Civitai 用的 Backblaze B2) 参数里, `+` 是空格; 路径末尾只是一串 ID.
 - 更新检测读 GitHub 最新 Release (`UpdateCheck`): 版本号取 tag (去掉开头的 v), 安装包取附件里第一个 `.dmg`. 发版时 tag 必须是 `v<版本>`, 附件必须带 DMG, 否则老用户检测不到新版.
 - 用真 App 测试会读写真实的 `~/Library/Application Support/Rainkeep/`, 浏览器宿主清单也会指向刚启动的那个 .app: 测之前先备份 `state.json`, `extension.json`, 测完还原, 再打开 `/Applications` 里的正式版把宿主指回去. 下载相关的改动用真实文件验证, 并核对官方公布的 sha256.
+- 下载目录双向同步 (`DownloadStore+Folder`, Core 的 `FolderScan`): 文件夹 = 分类, 文件所在文件夹决定分类; 访达里的改名, 挪动靠内存里的 inode 表认回来 (拾雨没开时改名的文件夹认不回, 会变成新分类). 外来文件是 `url == nil` 的已完成任务, 文件没了就从列表删掉. 扫描结果为 nil (目录读不了) 时什么都不动, 别改成当作清空.
+- 浏览器 "另存为" 选的文件夹经 `rainkeep://add?directory=` 传来, 网页也能伪造这个链接, 必须过 `Naming.isSafeSaveFolder`. 扩展每次启动由 App 刷新到 Application Support, 浏览器重启后生效.
 - 改图标只改 `assets/AppIcon.svg`, 跑 `./scripts/make-icon.sh` 同时生成 `.icns` 和扩展图标, 产物一起提交.
 
 ## 发版

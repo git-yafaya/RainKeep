@@ -7,7 +7,7 @@ import RainkeepCore
 @Test func browserRequestRoundTrip() throws {
     let link = try #require(URL(string: "https://example.org/a?q=a%2Bb&file=1#piece"))
     let request = try #require(BrowserRequest(url: link, referrer: "https://example.org/?a=1&b=2",
-                                              filename: "资料 + 100% & #1.zip",
+                                              filename: "资料 + 100% & #1.zip", directory: "/Users/me/项目 & 资料",
                                               cookies: "token=a+b/c==; id=42", userAgent: "Browser/123"))
     #expect(BrowserRequest.parse(try BrowserRequest.url(for: request)) == request)
     #expect(request.headers == ["Referer": "https://example.org/?a=1&b=2",

@@ -11,6 +11,8 @@ private struct NewTask {
     var fileName: String?
     var referrer: URL?
     var headers: [String: String] = [:]
+    /// 浏览器「另存为」里选的文件夹，有就不按分类放
+    var folder: URL?
 }
 
 @MainActor
@@ -27,6 +29,7 @@ final class DownloadStore {
             if settings.notify, !oldValue.notify { SystemNotice.requestPermission() }
             if settings.background != oldValue.background { loadBackground() }
             if settings.theme != oldValue.theme || settings.background != oldValue.background { applyAppearance() }
+            if settings.downloadDir != oldValue.downloadDir { watchDownloads() }
             reschedule()
         }
     }
@@ -64,6 +67,12 @@ final class DownloadStore {
     @ObservationIgnored var networkGeneration = 0
     @ObservationIgnored private var monitor: NWPathMonitor?
     @ObservationIgnored private var stateFile: URL?
+    @ObservationIgnored var watcher: FolderWatcher?
+    /// 上次扫描时各文件夹、文件的 inode 对应哪个分类、任务；访达里改名、挪动后靠它认回来
+    @ObservationIgnored var folderIDs: [UInt64: UUID] = [:]
+    @ObservationIgnored var fileIDs: [UInt64: UUID] = [:]
+    /// 文件还在下载目录里的任务
+    @ObservationIgnored var mirrored: Set<UUID> = []
 
     init(stateFile: URL? = DownloadStore.defaultStateFile()) {
         self.stateFile = stateFile
@@ -112,7 +121,7 @@ final class DownloadStore {
 
     /// 当前侧栏范围里有没有已完成的任务，决定「清空已完成记录」出不出现
     var hasCompletedInSelection: Bool {
-        items.contains { $0.status == .completed && matches($0, selection) }
+        items.contains { $0.status == .completed && matches($0, selection) && !isMirrored($0) }
     }
 
     /// 筛选条件变了列表才重建、播入场动画
@@ -170,6 +179,7 @@ final class DownloadStore {
         if settings.notify { SystemNotice.requestPermission() }
         applyAppearance()
         reschedule()
+        watchDownloads()
     }
 
     /// revealing：用户手动添加（弹窗、拖拽）时，新任务若被当前筛选藏住就切回能看到它的视图
@@ -194,7 +204,18 @@ final class DownloadStore {
             return
         }
         add([NewTask(url: request.url, fileName: request.filename, referrer: request.referrer.flatMap(URL.init(string:)),
-                     headers: request.headers)])
+                     headers: request.headers, folder: request.directory.flatMap(chosenFolder))])
+    }
+
+    /// 浏览器默认的下载文件夹不算用户另选的位置，照拾雨的分类放
+    private func chosenFolder(_ path: String) -> URL? {
+        let files = FileManager.default
+        var isDirectory: ObjCBool = false
+        guard Naming.isSafeSaveFolder(path, home: files.homeDirectoryForCurrentUser),
+              files.fileExists(atPath: path, isDirectory: &isDirectory), isDirectory.boolValue else { return nil }
+        let folder = URL(fileURLWithPath: path, isDirectory: true).standardizedFileURL
+        let defaults = [settings.downloadDir, files.urls(for: .downloadsDirectory, in: .userDomainMask)[0]]
+        return defaults.contains { $0.standardizedFileURL.path == folder.path } ? nil : folder
     }
 
     /// 学过习惯的新任务先按链接放进对应分类，下完再按内容复判
@@ -207,12 +228,18 @@ final class DownloadStore {
             var item = DownloadItem(name: fileName, url: task.url, size: 0)
             item.features = LearnFeatures.make(url: task.url, referrer: task.referrer, fileName: fileName)
             if task.fileName == nil { item.guessedName = true }
-            if settings.learn, let suggestion = learner.suggest(item.features ?? [], in: categories) {
-                item.group = suggestion.category
-                item.autoSorted = true
-                learned = suggestion
+            let destination: URL
+            if let folder = task.folder {
+                item.autoSorted = false  // 用户亲自选的位置，下完也不按习惯挪走
+                destination = folder.appending(path: Naming.uniqueName(item.name, taken: takenNames(in: folder)))
+            } else {
+                if settings.learn, let suggestion = learner.suggest(item.features ?? [], in: categories) {
+                    item.group = suggestion.category
+                    item.autoSorted = true
+                    learned = suggestion
+                }
+                destination = availableDestination(for: item)
             }
-            let destination = availableDestination(for: item)
             item.name = destination.lastPathComponent
             item.destination = destination
             if !task.headers.isEmpty { headers[item.id] = task.headers }
@@ -270,10 +297,10 @@ final class DownloadStore {
         reschedule()
     }
 
-    /// 只从列表里清掉当前侧栏范围内的完成记录，磁盘上的文件不动
+    /// 只从列表里清掉当前侧栏范围内的完成记录，磁盘上的文件不动；文件还在下载目录里的跟着磁盘走，不清
     func clearCompleted() {
         let before = items.count
-        items.removeAll { $0.status == .completed && matches($0, selection) }
+        items.removeAll { $0.status == .completed && matches($0, selection) && !isMirrored($0) }
         let cleared = before - items.count
         guard cleared > 0 else { return }
         reschedule()
@@ -386,9 +413,7 @@ final class DownloadStore {
     /// 有自定义分类放进分类路径，否则按设置决定要不要按类型分文件夹
     /// 类型文件夹名固定跟系统语言，临时切界面语言不会让下载目录里中英文文件夹分家
     func directory(for item: DownloadItem) -> URL {
-        if let group = item.group, categories[group] != nil {
-            return categories.path(of: group).reduce(settings.downloadDir) { $0.appending(path: $1.name) }
-        }
+        if let group = item.group, categories[group] != nil { return folder(of: group) }
         return settings.classify ? settings.downloadDir.appending(path: item.category.name(.system)) : settings.downloadDir
     }
 

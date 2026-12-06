@@ -58,6 +58,15 @@ public struct CategoryTree: Codable, Sendable, Equatable {
         return true
     }
 
+    /// 访达里改了文件夹名或挪了位置：分类跟着换名字和上级；名字不合法返回 false
+    @discardableResult
+    public mutating func move(_ id: UUID, to parent: UUID?, name: String) -> Bool {
+        guard let i = items.firstIndex(where: { $0.id == id }), let name = Self.validName(name) else { return false }
+        items[i].name = name
+        items[i].parent = parent
+        return true
+    }
+
     /// 连同子孙一起删，返回被删的 id，调用方据此把任务移出分类
     @discardableResult
     public mutating func remove(_ id: UUID) -> Set<UUID> {

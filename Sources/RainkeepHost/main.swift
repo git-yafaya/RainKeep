@@ -12,6 +12,7 @@ private struct Payload: Decodable {
     let url: URL
     let referrer: String?
     let filename: String?
+    let directory: String?
     let cookies: String?
     let userAgent: String?
 }
@@ -71,7 +72,7 @@ private func handleMessage() async throws {
     }
     let payload = try decoder.decode(Payload.self, from: body)
     guard let request = BrowserRequest(url: payload.url, referrer: payload.referrer, filename: payload.filename,
-                                       cookies: payload.cookies, userAgent: payload.userAgent) else { throw HostError.payload }
+                                       directory: payload.directory, cookies: payload.cookies, userAgent: payload.userAgent) else { throw HostError.payload }
     let url = try BrowserRequest.url(for: request)
     if dryRun { return }
     // 旧版 App 即使收到 open 事件也不会建任务，先确认包内已注册下载协议。

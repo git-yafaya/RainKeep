@@ -5,6 +5,8 @@ public struct BrowserRequest: Equatable, Sendable {
     public let url: URL
     public let referrer: String?
     public let filename: String?
+    /// 浏览器「另存为」里选的文件夹（绝对路径）；能不能用由 App 按 Naming.isSafeSaveFolder 判断
+    public let directory: String?
     private let cookies: String?
     private let userAgent: String?
 
@@ -13,10 +15,10 @@ public struct BrowserRequest: Equatable, Sendable {
     }
 
     /// 校验下载链接、文件名和将进入 HTTP 请求头的值。
-    public init?(url: URL, referrer: String? = nil, filename: String? = nil,
+    public init?(url: URL, referrer: String? = nil, filename: String? = nil, directory: String? = nil,
                  cookies: String? = nil, userAgent: String? = nil) {
         guard Naming.isWebURL(url), url.host?.isEmpty == false,
-              [referrer, cookies, userAgent, filename].compactMap({ $0 }).allSatisfy({
+              [referrer, cookies, userAgent, filename, directory].compactMap({ $0 }).allSatisfy({
                   $0.rangeOfCharacter(from: .controlCharacters) == nil
               }) else { return nil }
         if let filename, filename.isEmpty || filename == "." || filename == ".." || filename.contains("/") {
@@ -25,6 +27,7 @@ public struct BrowserRequest: Equatable, Sendable {
         self.url = url
         self.referrer = referrer
         self.filename = filename
+        self.directory = directory?.hasPrefix("/") == true ? directory : nil
         self.cookies = cookies
         self.userAgent = userAgent
     }
@@ -36,6 +39,7 @@ public struct BrowserRequest: Equatable, Sendable {
         parts.host = "add"
         var items = [URLQueryItem(name: "url", value: request.url.absoluteString)]
         for (name, value) in [("referrer", request.referrer), ("filename", request.filename),
+                              ("directory", request.directory),
                               ("cookies", request.cookies), ("userAgent", request.userAgent)] {
             if let value { items.append(URLQueryItem(name: name, value: value)) }
         }
@@ -57,6 +61,6 @@ public struct BrowserRequest: Equatable, Sendable {
         }
         guard let raw = fields["url"], let link = URL(string: raw) else { return nil }
         return Self(url: link, referrer: fields["referrer"], filename: fields["filename"],
-                    cookies: fields["cookies"], userAgent: fields["userAgent"])
+                    directory: fields["directory"], cookies: fields["cookies"], userAgent: fields["userAgent"])
     }
 }

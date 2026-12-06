@@ -27,6 +27,7 @@
 - **Multi-connection**: segmented downloads when the server allows it; a connection that finishes early takes over half of the largest remaining segment
 - **Resume**: picks up after pausing, network loss or restart; retries network errors automatically
 - **Auto-sorting**: files go into subfolders of Downloads by type; custom categories learn your habits and can tell apart lorebooks and presets that are both JSON
+- **Folder sync**: everything in the download folder is listed, including files Rainkeep didn't download; its subfolders are your categories. Create, rename or delete a folder, or move a file in Finder, and Rainkeep follows in real time, and the other way round
 - **Browser takeover**: downloads in Chrome, Edge, Arc and Brave go straight to Rainkeep
 - **Themes**: follows the system appearance, plus three built-in themes and a custom background image; Chinese and English UI
 
@@ -39,7 +40,8 @@
 ## Usage
 
 - ⌘N or the toolbar `+`: paste links (one per line), ⌘Enter to start; or drag links onto the window
-- Hover a task to pause, resume, retry or delete it. Deleting asks first and moves a finished file to the Trash; to clear only the entry, right-click and choose "Remove from List"
+- Hover a task to pause, resume, retry or delete it. Deleting asks first and moves a finished file to the Trash; to clear only the entry, right-click and choose "Remove from List" (not offered for files still in the download folder)
+- If you pick another folder in the browser's "Save As" dialog, Rainkeep saves there
 - "New Category" at the bottom of the sidebar; right-click a category to add subcategories (up to three levels); drag tasks onto a category. After about three manual moves, similar files are sorted automatically
 - The menu bar icon shows progress; while it's on, closing the window keeps downloads running
 - ⌘,: Settings (download folder, concurrent downloads, theme, text size, background, language and more)

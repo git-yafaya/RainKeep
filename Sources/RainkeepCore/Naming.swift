@@ -65,6 +65,24 @@ public enum Naming {
         return nil
     }
 
+    /// 浏览器「另存为」选的文件夹经 rainkeep:// 传来，网页也能伪造这个链接：
+    /// 只放行家目录里的普通文件夹和外接卷，挡住家目录本身、资源库和隐藏目录这类能放自启动脚本的地方
+    public static func isSafeSaveFolder(_ path: String, home: URL) -> Bool {
+        guard path.hasPrefix("/") else { return false }
+        let folder = URL(fileURLWithPath: path).resolvingSymlinksInPath().pathComponents
+        let homeParts = home.resolvingSymlinksInPath().pathComponents
+        let inside: ArraySlice<String>
+        if folder.starts(with: homeParts), folder.count > homeParts.count {
+            inside = folder.dropFirst(homeParts.count)
+            guard inside.first != "Library" else { return false }
+        } else if folder.count > 2, folder[1] == "Volumes" {
+            inside = folder.dropFirst(2)
+        } else {
+            return false
+        }
+        return !inside.contains { $0.hasPrefix(".") }
+    }
+
     /// 重名时加 " (1)"、" (2)"……
     public static func uniqueName(_ name: String, taken: Set<String>) -> String {
         let occupied = Set(taken.map { $0.lowercased() })
