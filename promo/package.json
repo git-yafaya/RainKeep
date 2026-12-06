@@ -1,0 +1,17 @@
+{
+  "name": "rainkeep-promo",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "music": "node scripts/music.mjs",
+    "studio": "npm run music && remotion studio src/index.jsx",
+    "render": "npm run music && remotion render src/index.jsx Promo out/rainkeep-promo.mp4",
+    "test": "node scripts/check-segments.mjs"
+  },
+  "dependencies": {
+    "@remotion/cli": "4.0.548",
+    "react": "19.3.1",
+    "react-dom": "19.3.1",
+    "remotion": "4.0.548"
+  }
+}
