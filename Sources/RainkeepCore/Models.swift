@@ -63,6 +63,8 @@ public struct DownloadItem: Identifiable, Codable, Sendable {
     public var autoSorted: Bool?
     /// 名字是从链接猜的（浏览器没给），下完换成服务器给的名字。老版本存的任务没有，当作 false
     public var guessedName: Bool?
+    /// 文件的 inode：拾雨没开时在访达里改名、挪动的文件，下次启动靠它认回来。老版本存的任务没有
+    public var inode: UInt64?
 
     public init(id: UUID = UUID(), name: String, url: URL? = nil, destination: URL? = nil,
                 size: Int64, received: Int64 = 0, status: TaskStatus = .queued) {

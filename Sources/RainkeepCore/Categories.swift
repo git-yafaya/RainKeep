@@ -6,6 +6,8 @@ public struct UserCategory: Identifiable, Codable, Sendable, Equatable {
     public var name: String
     /// nil 表示顶级
     public var parent: UUID?
+    /// 对应文件夹的 inode：拾雨没开时在访达里改名、挪动的文件夹，下次启动靠它认回来。老版本存的分类没有
+    public var inode: UInt64?
 }
 
 public struct CategoryTree: Codable, Sendable, Equatable {
@@ -65,6 +67,11 @@ public struct CategoryTree: Codable, Sendable, Equatable {
         items[i].name = name
         items[i].parent = parent
         return true
+    }
+
+    public mutating func setInode(_ inode: UInt64, of id: UUID) {
+        guard let i = items.firstIndex(where: { $0.id == id }) else { return }
+        items[i].inode = inode
     }
 
     /// 连同子孙一起删，返回被删的 id，调用方据此把任务移出分类

@@ -37,18 +37,20 @@ public struct FolderScan: Sendable {
         for url in entries.sorted(by: { $0.lastPathComponent < $1.lastPathComponent }) {
             let name = url.lastPathComponent
             let values = try? url.resourceValues(forKeys: keys)
+            let inode = Self.inode(of: url)
+            guard inode != 0 else { continue }  // 列出来之后又没了
             if values?.isDirectory == true, values?.isPackage != true {
                 if path.isEmpty, typeFolders.contains(name) {
                     walk(url, path: [], maxDepth: 0, typeFolders: [])
                 } else if path.count < maxDepth {
-                    folders.append(Folder(path: path + [name], inode: Self.inode(of: url)))
+                    folders.append(Folder(path: path + [name], inode: inode))
                     walk(url, path: path + [name], maxDepth: maxDepth, typeFolders: [])
                 }
                 continue
             }
             guard Naming.partialBaseName(name) == nil,
                   !Self.partialExtensions.contains((name as NSString).pathExtension.lowercased()) else { continue }
-            files.append(File(url: url, folder: path, inode: Self.inode(of: url), size: Int64(values?.fileSize ?? 0)))
+            files.append(File(url: url, folder: path, inode: inode, size: Int64(values?.fileSize ?? 0)))
         }
     }
 

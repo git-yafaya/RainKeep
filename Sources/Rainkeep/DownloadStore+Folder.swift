@@ -6,10 +6,10 @@ extension DownloadStore {
     /// 按类型建的文件夹两种语言都认，不当分类
     private static let typeFolders = Set(FileCategory.allCases.flatMap { type in Language.allCases.map(type.name) })
 
-    /// 启动和换下载位置时调用：重新盯目录并立即扫一遍
-    func watchDownloads() {
-        folderIDs = [:]
-        fileIDs = [:]
+    /// 启动时用存盘的 inode 认回拾雨没开时改过名的文件夹和文件；换下载位置时旧 inode 属于旧目录，不能用
+    func watchDownloads(remembered: Bool = false) {
+        folderIDs = remembered ? Dictionary(categories.items.compactMap { c in c.inode.map { ($0, c.id) } }) { first, _ in first } : [:]
+        fileIDs = remembered ? Dictionary(items.compactMap { item in item.inode.map { ($0, item.id) } }) { first, _ in first } : [:]
         watcher = FolderWatcher(settings.downloadDir) { [weak self] in self?.syncWithFolder() }
         syncWithFolder(initial: true)
     }
@@ -53,6 +53,10 @@ extension DownloadStore {
                 changed = true
             }
             guard let id else { continue }  // 名字里有 : 这类不能当分类名的文件夹不管
+            if categories[id]?.inode != folder.inode {
+                categories.setInode(folder.inode, of: id)
+                changed = true
+            }
             groups[folder.path] = id
             seen[folder.inode] = id
         }
@@ -97,6 +101,10 @@ extension DownloadStore {
                 tracked.insert(items[i].id)
                 seen[file.inode] = items[i].id
                 guard items[i].status == .completed else { continue }
+                if items[i].inode != file.inode {
+                    items[i].inode = file.inode
+                    changed = true
+                }
                 if items[i].destination?.standardizedFileURL.path != file.url.standardizedFileURL.path {
                     items[i].destination = file.url
                     items[i].name = file.url.lastPathComponent
@@ -114,6 +122,7 @@ extension DownloadStore {
                                     size: file.size, received: file.size, status: .completed)
             item.group = group
             item.autoSorted = false
+            item.inode = file.inode
             added.append(item)
             tracked.insert(item.id)
             seen[file.inode] = item.id

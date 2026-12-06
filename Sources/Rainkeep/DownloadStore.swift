@@ -179,7 +179,7 @@ final class DownloadStore {
         if settings.notify { SystemNotice.requestPermission() }
         applyAppearance()
         reschedule()
-        watchDownloads()
+        watchDownloads(remembered: true)
     }
 
     /// revealing：用户手动添加（弹窗、拖拽）时，新任务若被当前筛选藏住就切回能看到它的视图

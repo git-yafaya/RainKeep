@@ -33,3 +33,18 @@ import Testing
         #expect(!Naming.isSafeSaveFolder(path, home: home), "\(path)")
     }
 }
+
+/// 老版本存的分类和任务没有 inode，读进来是 nil；新存的 inode 能原样读回
+@Test func inodeIsOptionalInSavedState() throws {
+    let old = #"{"id":"11111111-1111-1111-1111-111111111111","name":"旧"}"#
+    #expect(try JSONDecoder().decode(UserCategory.self, from: Data(old.utf8)).inode == nil)
+    var tree = CategoryTree()
+    let added = tree.add("新", parent: nil)
+    let category = try #require(added)
+    tree.setInode(42, of: category.id)
+    var item = DownloadItem(name: "a.zip", size: 1)
+    item.inode = 7
+    let decodedTree = try JSONDecoder().decode(CategoryTree.self, from: JSONEncoder().encode(tree))
+    #expect(decodedTree[category.id]?.inode == 42)
+    #expect(try JSONDecoder().decode(DownloadItem.self, from: JSONEncoder().encode(item)).inode == 7)
+}
