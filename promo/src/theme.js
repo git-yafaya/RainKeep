@@ -1,5 +1,6 @@
 // 宣传片配色：照 prototype/index.html 的五套主题，按时间表在主题之间渐变
 import { interpolateColors } from 'remotion';
+import { THEME_RESET, THEME_SWITCHES } from './timeline.js';
 
 const THEMES = {
   light: {
@@ -33,11 +34,8 @@ const FADE = 8;
 // 从第 at 帧开始用 FADE 帧渐变到该主题
 export const THEME_SCHEDULE = [
   { at: 0, theme: 'light' },
-  { at: 730, theme: 'dark' },
-  { at: 748, theme: 'rainforest' },
-  { at: 766, theme: 'orange' },
-  { at: 784, theme: 'gardenia' },
-  { at: 804, theme: 'light' },
+  ...['dark', 'rainforest', 'orange', 'gardenia'].map((theme, i) => ({ at: THEME_SWITCHES[i], theme })),
+  { at: THEME_RESET, theme: 'light' },
 ];
 
 export function themeAt(frame) {

@@ -2,25 +2,25 @@
 // 帧号都是整片的绝对帧（30fps），主窗口里的元素放在同一个「世界」坐标系里，靠镜头推拉平移
 import { useCurrentFrame } from 'remotion';
 import { simulateSegments, VLOG_SPEED } from './segments.js';
+import { CLICK, CUT, DROP_HIT, OFFLINE, RENAME_COMMIT, SORT_LANDS, VLOG_IN } from './timeline.js';
 import {
   AppIcon, AppWindow, CAT, Cursor, FileIcon, Flyer, FolderIcon, FONT, ITEM_H, PlainWindow, ROW_H, SIDEBAR, Sidebar, TaskRow, TOOLBAR_H,
   ease, indentOf, itemY, tint, useTheme,
 } from './ui.jsx';
 
-export const INTRO_END = 80;
-export const MAIN_END = 820;
-export const OUTRO_START = 800;
+export const INTRO_END = CUT.main + 20;
+export const MAIN_END = CUT.outro + 20;
 
 const linear = (t) => t;
 
 // ---------- 开场 ----------
 export function Intro() {
   const frame = useCurrentFrame();
-  const drop = ease(frame, [4, 26], [0, 1], (t) => t * t);
-  const ripple = ease(frame, [24, 56], [0, 1]);
+  const drop = ease(frame, [DROP_HIT - 22, DROP_HIT], [0, 1], (t) => t * t);
+  const ripple = ease(frame, [DROP_HIT - 2, DROP_HIT + 30], [0, 1]);
   const title = ease(frame, [30, 48], [0, 1]);
   const sub = ease(frame, [38, 56], [0, 1]);
-  const exit = ease(frame, [60, 78], [0, 1]);
+  const exit = ease(frame, [CUT.main, CUT.main + 18], [0, 1]);
   return (
     <div
       style={{
@@ -39,19 +39,19 @@ export function Intro() {
 const SCREEN_ANCHOR = { x: 960, y: 620 };
 // [帧, 世界坐标 x, y, 缩放]：这个世界点放在画面锚点上
 const CAMERA = [
-  [64, 550, 340, 1.05],
-  [180, 550, 340, 1.35],
-  [198, -590, 280, 1.45],
-  [230, -590, 280, 1.45],
-  [290, 520, 200, 1.5],
-  [318, 600, 110, 2.1],
-  [420, 600, 110, 2.25],
-  [505, 600, 115, 2.05],
-  [530, 520, 280, 1.4],
-  [630, 560, 280, 1.45],
-  [720, 560, 280, 1.45],
-  [798, 550, 280, 1.5],
-  [818, 550, 280, 0.6],
+  [CUT.main + 4, 550, 340, 1.05],
+  [CUT.browser, 550, 340, 1.35],
+  [CUT.browser + 18, -590, 280, 1.45],
+  [CLICK + 6, -590, 280, 1.45],
+  [CUT.segments, 520, 200, 1.5],
+  [CUT.segments + 26, 600, 110, 2.1],
+  [CUT.resume, 600, 110, 2.25],
+  [CUT.categories, 600, 115, 2.05],
+  [CUT.categories + 25, 520, 280, 1.4],
+  [CUT.folder, 560, 280, 1.45],
+  [CUT.themes, 560, 280, 1.45],
+  [CUT.outro - 12, 550, 280, 1.5],
+  [CUT.outro + 8, 550, 280, 0.6],
 ];
 
 function cameraAt(frame) {
@@ -62,12 +62,12 @@ function cameraAt(frame) {
 
 // ---------- 字幕 ----------
 const CAPTIONS = [
-  { from: 186, to: 298, title: '接管浏览器下载', sub: '在浏览器里点下载，任务直接进入拾雨。' },
-  { from: 306, to: 418, title: '多线程分段下载', sub: '一个文件分成多段，同时下载。' },
-  { from: 426, to: 506, title: '断点续传', sub: '网络恢复后，从断点继续下载。' },
-  { from: 516, to: 626, title: '自动分类', sub: '按你的习惯，把下完的文件归进分类。' },
-  { from: 636, to: 716, title: '文件夹就是分类', sub: '在访达里改名或移动，拾雨同步更新。' },
-  { from: 726, to: 800, title: '主题', sub: null },
+  { from: CUT.browser, to: CUT.segments, title: '接管浏览器下载', sub: '在浏览器里点下载，任务直接进入拾雨。' },
+  { from: CUT.segments, to: CUT.resume, title: '多线程分段下载', sub: '一个文件分成多段，同时下载。' },
+  { from: CUT.resume, to: CUT.categories, title: '断点续传', sub: '网络恢复后，从断点继续下载。' },
+  { from: CUT.categories, to: CUT.folder, title: '自动分类', sub: '按你的习惯，把下完的文件归进分类。' },
+  { from: CUT.folder, to: CUT.themes, title: '文件夹就是分类', sub: '在访达里改名或移动，拾雨同步更新。' },
+  { from: CUT.themes, to: CUT.outro - 10, title: '主题', sub: null },
 ];
 
 export function Captions() {
@@ -86,8 +86,6 @@ export function Captions() {
 
 // ---------- 主窗口里的任务 ----------
 const WIN = { w: 1100, h: 560, sidebar: 210 };
-const VLOG_IN = 262;
-const OFFLINE = [440, 472];
 const VLOG_GB = 3.2;
 const vlogState = (frame) =>
   simulateSegments(Math.max(0, frame - VLOG_IN), VLOG_SPEED, (f) => f + VLOG_IN >= OFFLINE[0] && f + VLOG_IN < OFFLINE[1]);
@@ -99,12 +97,17 @@ const VLOG_DONE = (() => {
 })();
 
 const DOWNLOADS = [
-  { id: 'pdf', ext: 'PDF', color: CAT.doc, name: '机器学习讲义.pdf', size: 12, speed: 0.9, from: 0.03, doneAt: 588, target: 'study' },
-  { id: 'mp3', ext: 'MP3', color: CAT.audio, name: '播客第12期.mp3', size: 54, speed: 3.6, from: 0.05, doneAt: 562, target: 'audio' },
-  { id: 'png', ext: 'PNG', color: CAT.image, name: '首页设计稿.png', size: 6.8, speed: 1.2, from: 0.08, doneAt: 536, target: 'design' },
+  { id: 'pdf', ext: 'PDF', color: CAT.doc, name: '机器学习讲义.pdf', size: 12, speed: 0.9, from: 0.03, target: 'study' },
+  { id: 'mp3', ext: 'MP3', color: CAT.audio, name: '播客第12期.mp3', size: 54, speed: 3.6, from: 0.05, target: 'audio' },
+  { id: 'png', ext: 'PNG', color: CAT.image, name: '首页设计稿.png', size: 6.8, speed: 1.2, from: 0.08, target: 'design' },
 ];
 const ALBUM = { ext: 'ZIP', color: CAT.archive, name: '相册备份.zip', meta: '1.2 GB' };
-const FLIGHT = 18;
+const FLIGHT = 15;
+// 四个文件按这个顺序飞进分类，各自落在 SORT_LANDS 的拍点上
+const SORT_ORDER = ['video', 'design', 'audio', 'study'];
+const landAt = (target) => SORT_LANDS[SORT_ORDER.indexOf(target)];
+const doneAt = (target) => landAt(target) - FLIGHT - 2;
+if (VLOG_DONE > landAt('video') - FLIGHT) throw new Error(`视频第 ${VLOG_DONE} 帧才下完，赶不上飞进分类的拍点`);
 const GLOW = 30;
 
 const rowCenter = (rowY) => ({ x: WIN.sidebar + 32, y: TOOLBAR_H + rowY + ROW_H / 2 });
@@ -130,7 +133,6 @@ const PAGE_FILES = [
 const FILE_ROW_TOP = 150;
 const FILE_ROW_H = 52;
 const BUTTON = { w: 84, h: 28 };
-const CLICK = 224;
 
 function Browser({ frame }) {
   const T = useTheme();
@@ -177,7 +179,7 @@ const buttonCenter = { x: BROWSER.x + BROWSER.w - 30 - BUTTON.w / 2, y: BROWSER.
 
 // ---------- 访达 ----------
 const FINDER = { x: 540, y: 150, w: 500, h: 200 };
-const RENAME = { in: 632, select: 654, edit: 662, typed: [668, 673, 678], commit: 686, out: 712 };
+const RENAME = { in: CUT.folder + 2, select: 660, edit: 666, typed: [672, 677, 682], commit: RENAME_COMMIT, out: CUT.themes - 8 };
 const NEW_NAME = '视觉稿';
 const FINDER_ROWS = [
   { folder: true, name: '设计稿' },
@@ -227,16 +229,16 @@ function Finder({ frame }) {
 export function Main() {
   const frame = useCurrentFrame();
   const T = useTheme();
-  const opacity = ease(frame, [64, 84, 798, 816], [0, 1, 1, 0]);
+  const opacity = ease(frame, [CUT.main + 4, CUT.main + 24, CUT.outro - 12, CUT.outro + 6], [0, 1, 1, 0]);
 
   const vlog = vlogState(frame);
   const vlogInsert = ease(frame, [VLOG_IN - 2, VLOG_IN + 12], [0, 1]);
   const offline = frame >= OFFLINE[0] && frame < OFFLINE[1];
 
   const flights = [
-    { ext: 'MP4', color: CAT.video, rowY: 0, doneAt: VLOG_DONE, target: 'video' },
+    { ext: 'MP4', color: CAT.video, rowY: 0, target: 'video' },
     ...DOWNLOADS.map((d, i) => ({ ...d, rowY: (i + vlogInsert) * ROW_H })),
-  ].map((f) => ({ ...f, t: ease(frame, [f.doneAt + 2, f.doneAt + 2 + FLIGHT], [0, 1]), landed: f.doneAt + 2 + FLIGHT }));
+  ].map((f) => ({ ...f, t: ease(frame, [landAt(f.target) - FLIGHT, landAt(f.target)], [0, 1]), landed: landAt(f.target) }));
 
   const highlight = {};
   flights.forEach((f) => {
@@ -266,7 +268,7 @@ export function Main() {
               />
             )}
             {DOWNLOADS.map((d, i) => {
-              const progress = ease(frame, [64, d.doneAt], [d.from, 1], linear);
+              const progress = ease(frame, [CUT.main + 4, doneAt(d.target)], [d.from, 1], linear);
               const meta = progress < 1
                 ? `${(d.speed * (1 + jitter(frame, i + 1))).toFixed(1)} MB/s · ${(progress * d.size).toFixed(1)} / ${d.size} MB`
                 : `${d.size} MB`;
