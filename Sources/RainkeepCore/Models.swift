@@ -42,6 +42,22 @@ public enum TaskStatus: String, Codable, Sendable {
     case downloading, queued, paused, failed, completed
 }
 
+public struct BTDownload: Codable, Sendable {
+    /// 固定添加时的卷，换下载目录也能找到上次的控制文件。
+    public let stagingRoot: URL
+    public var chosenFolder: URL?
+    public var isDirectory: Bool?
+
+    public init(stagingRoot: URL, chosenFolder: URL?) {
+        self.stagingRoot = stagingRoot
+        self.chosenFolder = chosenFolder
+    }
+
+    public func stagingDirectory(for id: UUID) -> URL {
+        stagingRoot.appending(path: ".rainkeep-bt/\(id.uuidString)", directoryHint: .isDirectory)
+    }
+}
+
 public struct DownloadItem: Identifiable, Codable, Sendable {
     public let id: UUID
     public var name: String
@@ -65,6 +81,8 @@ public struct DownloadItem: Identifiable, Codable, Sendable {
     public var guessedName: Bool?
     /// 文件的 inode：拾雨没开时在访达里改名、挪动的文件，下次启动靠它认回来。老版本存的任务没有
     public var inode: UInt64?
+    /// 旧任务沿用原有 HTTP 引擎，即使它的文件名碰巧以 .torrent 结尾。
+    public var bt: BTDownload?
 
     public init(id: UUID = UUID(), name: String, url: URL? = nil, destination: URL? = nil,
                 size: Int64, received: Int64 = 0, status: TaskStatus = .queued) {
@@ -77,7 +95,7 @@ public struct DownloadItem: Identifiable, Codable, Sendable {
         self.status = status
     }
 
-    public var category: FileCategory { .of(fileName: name) }
+    public var category: FileCategory { bt?.isDirectory == true ? .other : .of(fileName: name) }
 
     public var progress: Double { size > 0 ? Double(received) / Double(size) : 0 }
 }

@@ -57,7 +57,7 @@ How the extension works and how to troubleshoot it: [extension notes](browser/ch
 
 ## Build from source
 
-Needs macOS 14+ and Xcode.
+Needs Apple Silicon, macOS 14+ and Xcode. The first build downloads and compiles aria2 1.37.0 (used for BitTorrent) and reuses `.build/aria2/` afterwards. If the keychain has a code signing certificate named `Rainkeep`, the build is signed with it; otherwise it is ad-hoc signed.
 
 ```bash
 ./scripts/make-app.sh && open .build/Rainkeep.app   # debug app
@@ -75,3 +75,5 @@ Code layout:
 ## License
 
 [MIT](LICENSE) © 2026 yafaya
+
+The bundled [aria2](https://github.com/aria2/aria2) is licensed under GPLv2; its license and source location are in `Contents/Resources/aria2/` inside the app bundle.

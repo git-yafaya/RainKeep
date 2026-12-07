@@ -12,6 +12,7 @@ extension DownloadStore {
     func reschedule() {
         Scheduler.schedule(&items, maxActive: settings.maxActive)
         for item in items {
+            if item.status == .paused { btImports[item.id]?.cancel() }
             let running = jobs[item.id] != nil
             if item.status == .downloading, !running {
                 jobs[item.id] = Task { [weak self] in await self?.run(item.id) }
@@ -25,15 +26,25 @@ extension DownloadStore {
 
     /// 跑一个任务直到完成、失败或被取消；网络类错误按退避自动重试，引擎每次都从断点续上
     private func run(_ id: UUID) async {
-        defer {
-            // 引擎和重试等待都已退出，立即继续的任务现在才可以重新占用目标路径。
-            if jobs.removeValue(forKey: id) != nil { reschedule() }
+        await transfer(id)
+        if btTransfers[id] != nil, let item = items.first(where: { $0.id == id }),
+           Task.isCancelled || item.status == .failed {
+            // 即使在重试退避期间被取消，也要等后台 GID 暂停；取消的 Task 自身无法再发 RPC。
+            await Task {
+                do { try await stopBT(id, removing: false) }
+                catch { fail(id, describe(error)) }
+            }.value
         }
+        if jobs.removeValue(forKey: id) != nil { reschedule() }
+    }
+
+    private func transfer(_ id: UUID) async {
         guard !Task.isCancelled, let i = items.firstIndex(where: { $0.id == id }) else { return }
         guard let url = items[i].url else {
             fail(id, language.pick("任务缺少下载链接", "Missing download URL"))
             return
         }
+        let isBT = items[i].bt != nil
         let destination: URL
         if let existing = items[i].destination {
             destination = existing
@@ -46,6 +57,10 @@ extension DownloadStore {
         var attempt = 0
         while !Task.isCancelled {
             do {
+                if isBT {
+                    try await runBT(id, url: url)
+                    return
+                }
                 try FileManager.default.createDirectory(at: destination.deletingLastPathComponent(),
                                                         withIntermediateDirectories: true)
                 let job = DownloadJob(url: url, destination: destination, segments: settings.threads,
@@ -100,7 +115,7 @@ extension DownloadStore {
         }
     }
 
-    private func finish(_ id: UUID) {
+    func finish(_ id: UUID) {
         speedSamples[id] = nil
         headers[id] = nil
         update(id) {
@@ -159,7 +174,7 @@ extension DownloadStore {
         (error as? EngineError)?.message(language) ?? error.localizedDescription
     }
 
-    private func update(_ id: UUID, _ change: (inout DownloadItem) -> Void) {
+    func update(_ id: UUID, _ change: (inout DownloadItem) -> Void) {
         guard let i = items.firstIndex(where: { $0.id == id }) else { return }
         change(&items[i])
     }

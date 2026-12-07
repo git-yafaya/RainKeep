@@ -17,7 +17,7 @@ public struct BrowserRequest: Equatable, Sendable {
     /// 校验下载链接、文件名和将进入 HTTP 请求头的值。
     public init?(url: URL, referrer: String? = nil, filename: String? = nil, directory: String? = nil,
                  cookies: String? = nil, userAgent: String? = nil) {
-        guard Naming.isWebURL(url), url.host?.isEmpty == false,
+        guard (Naming.isWebURL(url) && url.host?.isEmpty == false) || url.scheme?.lowercased() == "magnet",
               [referrer, cookies, userAgent, filename, directory].compactMap({ $0 }).allSatisfy({
                   $0.rangeOfCharacter(from: .controlCharacters) == nil
               }) else { return nil }

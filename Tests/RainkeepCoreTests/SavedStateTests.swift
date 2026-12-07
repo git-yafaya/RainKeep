@@ -96,3 +96,32 @@ private let state10 = #"""
     let backup = SavedState.brokenBackupURL(for: file, at: Date(timeIntervalSince1970: 1_750_000_000.9))
     #expect(backup.path == "/tmp/Rainkeep/state.broken-1750000000.json")
 }
+
+/// BT 任务和旧的 HTTP .torrent 记录可以共存，重启只重新排队正在下载的任务。
+@Test func restoresAndRoundTripsBTState() throws {
+    let sample = #"""
+    {"settings":{},"items":[
+      {"id":"AAAAAAAA-AAAA-AAAA-AAAA-AAAAAAAAAAAA","name":"movie","url":"magnet:?xt=urn:btih:01234567",
+       "size":1000,"received":400,"speed":32,"status":"downloading","bt":{"stagingRoot":"file:///tmp/Download/"}},
+      {"id":"BBBBBBBB-BBBB-BBBB-BBBB-BBBBBBBBBBBB","name":"resume.torrent","url":"file:///tmp/resume.torrent",
+       "size":0,"received":0,"speed":0,"status":"paused","bt":{"stagingRoot":"file:///tmp/Download/"}},
+      {"id":"CCCCCCCC-CCCC-CCCC-CCCC-CCCCCCCCCCCC","name":"album.png","url":"https://example.org/download",
+       "destination":"file:///tmp/out/album.png","inode":42,"size":10,"received":10,"speed":0,"status":"completed",
+       "bt":{"stagingRoot":"file:///tmp/out/","chosenFolder":"file:///tmp/out/","isDirectory":true}},
+      {"id":"DDDDDDDD-DDDD-DDDD-DDDD-DDDDDDDDDDDD","name":"legacy.torrent","url":"https://example.org/legacy.torrent",
+       "size":0,"received":0,"speed":0,"status":"paused"}
+    ]}
+    """#
+    let original = try SavedState.restore(from: Data(sample.utf8))
+    let again = try SavedState.restore(from: original.encoded())
+    for state in [original, again] {
+        let (magnet, local, folder, legacy) = (state.items[0], state.items[1], state.items[2], state.items[3])
+        #expect(magnet.status == .queued && magnet.speed == 0 && magnet.received == 400)
+        #expect(magnet.url?.scheme == "magnet")
+        #expect(magnet.bt?.stagingDirectory(for: magnet.id).path == "/tmp/Download/.rainkeep-bt/AAAAAAAA-AAAA-AAAA-AAAA-AAAAAAAAAAAA")
+        #expect(local.status == .paused && local.url?.isFileURL == true)
+        #expect(folder.bt?.chosenFolder?.path == "/tmp/out" && folder.inode == 42)
+        #expect(folder.category == .other)
+        #expect(legacy.bt == nil)
+    }
+}

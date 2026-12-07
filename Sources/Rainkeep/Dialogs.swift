@@ -90,11 +90,11 @@ private struct AddDialog: View {
         }
     }
 
-    /// 剪贴板里正好全是 http/https 链接时预填并全选，直接 ⌘↩ 就能下
+    /// 剪贴板里全是下载链接时预填并全选，直接 ⌘↩ 就能下
     private func fillFromPasteboard() {
         guard text.isEmpty, let clip = NSPasteboard.general.string(forType: .string) else { return }
         let tokens = clip.split(whereSeparator: \.isWhitespace)
-        let urls = Naming.parseURLs(clip)
+        let urls = Naming.parseDownloadLinks(clip)
         guard !urls.isEmpty, urls.count == tokens.count else { return }
         text = urls.map(\.absoluteString).joined(separator: "\n")
         // 等输入框拿到焦点后再全选
@@ -102,9 +102,9 @@ private struct AddDialog: View {
     }
 
     private func confirm() {
-        let urls = Naming.parseURLs(text)
+        let urls = Naming.parseDownloadLinks(text)
         guard !urls.isEmpty else {
-            error = language.pick("没有识别到 http/https 链接", "No http/https links found")
+            error = language.pick("没有识别到链接", "No links found")
             return
         }
         store.dismissDialog()

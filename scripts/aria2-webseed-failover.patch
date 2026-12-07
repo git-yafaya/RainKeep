@@ -1,0 +1,14 @@
+--- a/src/AbstractCommand.cc
++++ b/src/AbstractCommand.cc
+@@ -474,6 +474,11 @@
+   if (req_) {
+     fileEntry_->removeIdenticalURI(req_->getUri());
+     fileEntry_->removeRequest(req_);
++    // 同站镜像可能因连接上限暂时被忽略；释放失败请求后允许分配剩余分片。
++    if (requestGroup_->p2pInvolved() && getSegmentMan() &&
++        !fileEntry_->getRemainingUris().empty()) {
++      getSegmentMan()->recognizeSegmentFor(fileEntry_);
++    }
+   }
+ 
+   A2_LOG_DEBUG(fmt("CUID#%" PRId64 " - Aborting download", getCuid()));

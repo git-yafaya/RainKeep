@@ -23,8 +23,14 @@ extension DownloadStore {
 
     /// initial：启动时扫到的外来文件当作旧文件排在列表最后，之后新出现的排最前
     func syncWithFolder(initial: Bool = false) {
+        let root = settings.downloadDir.standardizedFileURL.pathComponents
+        let directories = Set(items.compactMap { item -> UInt64? in
+            guard item.status == .completed, item.bt?.isDirectory == true,
+                  item.destination?.standardizedFileURL.pathComponents.starts(with: root) == true else { return nil }
+            return item.inode
+        })
         guard let scan = FolderScan(root: settings.downloadDir, maxDepth: CategoryTree.maxDepth,
-                                    typeFolders: Self.typeFolders) else { return }
+                                    typeFolders: Self.typeFolders, taskDirectories: directories) else { return }
         var changed = false
         let groups = syncCategories(scan.folders, changed: &changed)
         syncFiles(scan.files, groups: groups, initial: initial, changed: &changed)

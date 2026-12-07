@@ -14,6 +14,8 @@ DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer swift test
 ```
 
 - 系统通知, 浏览器宿主注册都要正规 .app 包, 用 `swift run` 看不到这些功能.
+- 首次 `make-app.sh` 会联网下载 aria2 1.37.0 源码 (校验 sha256), 打上 `scripts/aria2-*.patch` 后编译 (arm64, macOS 14), 缓存在 `.build/aria2/`. 删了 `.build` 就要重新编译.
+- 签名用钥匙串里的自签名证书 `Rainkeep` (没有则退回临时签名, 可用 `RAINKEEP_SIGN_IDENTITY` 覆盖). 临时签名每次打包身份都变, 系统会重新弹 "访问下载文件夹" 的授权, 弹窗没人点时 App 卡在启动.
 - 改完界面要真跑 `.app` 验证; 改 `RainkeepCore` 要跑 `swift test`.
 
 ## 工作流
@@ -39,6 +41,9 @@ DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer swift test
 - 用真 App 测试会读写真实的 `~/Library/Application Support/Rainkeep/`, 浏览器宿主清单也会指向刚启动的那个 .app: 测之前先备份 `state.json`, `extension.json`, 测完还原, 再打开 `/Applications` 里的正式版把宿主指回去. 下载相关的改动用真实文件验证, 并核对官方公布的 sha256.
 - 下载目录双向同步 (`DownloadStore+Folder`, Core 的 `FolderScan`): 文件夹 = 分类, 文件所在文件夹决定分类; 访达里的改名, 挪动靠内存里的 inode 表认回来; 分类和任务的 inode 也存进 `state.json`, 启动时先填表再扫描, 拾雨没开时的改名, 挪动, 删除也能认出来 (换下载位置时不用旧 inode). 外来文件是 `url == nil` 的已完成任务, 文件没了就从列表删掉. 扫描结果为 nil (目录读不了) 时什么都不动, 别改成当作清空.
 - 浏览器 "另存为" 选的文件夹经 `rainkeep://add?directory=` 传来, 网页也能伪造这个链接, 必须过 `Naming.isSafeSaveFolder`. 扩展每次启动由 App 刷新到 Application Support, 浏览器重启后生效.
+- BT 下载交给包内的 aria2 (`Contents/Helpers/aria2c`, 子进程 + 本机 JSON-RPC, 随机端口和密钥, `--stop-with-process` 跟着拾雨退出); 普通 HTTP(S) 仍走自己的引擎. 下载中的文件放在下载目录的隐藏文件夹 `.rainkeep-bt/<任务 UUID>/`, FolderScan 跳过它, 下完再挪进分类文件夹; 多文件种子整个文件夹算一个任务. 原 `.torrent` 存在 `Application Support/Rainkeep/Torrents/`.
+- aria2 源码打了两个补丁: `aria2-dht-bootstrap.patch` (空 DHT 表要等入口节点应答再查找, 否则冷启动的 magnet 找不到人), `aria2-webseed-failover.patch` (种子里的 HTTP 镜像有一个 404 时改用其他镜像, 否则任务一直不动). 升级 aria2 版本时先查上游修了没有, 修了就删补丁.
+- 测 BT 用 `Tests/Probes/BTMagnet/run.sh` (无界面, 实际的 Store + 包内 aria2). 纯 P2P 的种子 (如 Ubuntu) 在 Clash 接管流量时常常连上了 peer 也收不到数据, 先拿独立的 `aria2c` 对照, 再判断是不是拾雨的问题; Debian 种子带 HTTP 镜像, 适合做回归.
 - 改图标只改 `assets/AppIcon.svg`, 跑 `./scripts/make-icon.sh` 同时生成 `.icns` 和扩展图标, 产物一起提交.
 
 ## 发版
@@ -47,4 +52,4 @@ DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer swift test
 2. `./scripts/make-dmg.sh`
 3. `gh release create v<版本> dist/Rainkeep-<版本>.dmg --title "拾雨 Rainkeep <版本>" --notes-file <说明>`; 说明按全局 CLAUDE.md "中文文案" 的更新日志格式写, 正文不再重复标题
 
-App 只做了临时签名, 没有公证, 别的 Mac 首次打开要在 "隐私与安全性" 里点 "仍要打开". `dist/`, `*.dmg` 已在 `.gitignore`, 不进仓库.
+App 用自签名证书 `Rainkeep` 签名 (2.0 及以前是临时签名, 用户从旧版升级后要重新授权一次 "下载" 文件夹), 没有公证, 别的 Mac 首次打开要在 "隐私与安全性" 里点 "仍要打开". `dist/`, `*.dmg` 已在 `.gitignore`, 不进仓库.

@@ -25,12 +25,13 @@ public struct FolderScan: Sendable {
 
     /// 根目录读不出来（比如外接硬盘拔了）返回 nil，调用方不能据此当成文件全没了
     /// typeFolders：根目录下按类型建的文件夹，里面的文件算未分类，子文件夹不看
-    public init?(root: URL, maxDepth: Int, typeFolders: Set<String>) {
+    public init?(root: URL, maxDepth: Int, typeFolders: Set<String>, taskDirectories: Set<UInt64> = []) {
         guard (try? FileManager.default.contentsOfDirectory(atPath: root.path)) != nil else { return nil }
-        walk(root, path: [], maxDepth: maxDepth, typeFolders: typeFolders)
+        walk(root, path: [], maxDepth: maxDepth, typeFolders: typeFolders, taskDirectories: taskDirectories)
     }
 
-    private mutating func walk(_ dir: URL, path: [String], maxDepth: Int, typeFolders: Set<String>) {
+    private mutating func walk(_ dir: URL, path: [String], maxDepth: Int, typeFolders: Set<String>,
+                               taskDirectories: Set<UInt64>) {
         let keys: Set<URLResourceKey> = [.isDirectoryKey, .isPackageKey, .fileSizeKey]
         let entries = (try? FileManager.default.contentsOfDirectory(
             at: dir, includingPropertiesForKeys: Array(keys), options: .skipsHiddenFiles)) ?? []  // 读不了的子文件夹当空的
@@ -39,12 +40,16 @@ public struct FolderScan: Sendable {
             let values = try? url.resourceValues(forKeys: keys)
             let inode = Self.inode(of: url)
             guard inode != 0 else { continue }  // 列出来之后又没了
+            if values?.isDirectory == true, taskDirectories.contains(inode) {
+                files.append(File(url: url, folder: path, inode: inode, size: 0))
+                continue
+            }
             if values?.isDirectory == true, values?.isPackage != true {
                 if path.isEmpty, typeFolders.contains(name) {
-                    walk(url, path: [], maxDepth: 0, typeFolders: [])
+                    walk(url, path: [], maxDepth: 0, typeFolders: [], taskDirectories: taskDirectories)
                 } else if path.count < maxDepth {
                     folders.append(Folder(path: path + [name], inode: inode))
-                    walk(url, path: path + [name], maxDepth: maxDepth, typeFolders: [])
+                    walk(url, path: path + [name], maxDepth: maxDepth, typeFolders: [], taskDirectories: taskDirectories)
                 }
                 continue
             }
@@ -55,7 +60,7 @@ public struct FolderScan: Sendable {
     }
 
     /// 改名、挪位置都不变，用来认出访达里改过名的文件和文件夹
-    static func inode(of url: URL) -> UInt64 {
+    public static func inode(of url: URL) -> UInt64 {
         var info = stat()
         return lstat(url.path, &info) == 0 ? UInt64(info.st_ino) : 0
     }

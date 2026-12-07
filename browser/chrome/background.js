@@ -65,27 +65,43 @@ function settledPath(item) {
 // 取消后只传递目标站点的 Cookie、文件名和用户选的保存文件夹。
 async function takeOver(item) {
   if (item.incognito) return;
-  const path = await settledPath(item);
+  const pendingPath = await settledPath(item);
   const [settled] = await chrome.downloads.search({ id: item.id });
   if (!settled) return;
   item = settled;
   const url = item.finalUrl || item.url;
   if (!/^https?:\/\//i.test(item.url) || !/^https?:\/\//i.test(url) ||
-      item.state !== "in_progress" || await isBrowserRetry(item)) return;
+      await isBrowserRetry(item)) return;
+  const path = item.filename || pendingPath;
+  const filename = path.split("/").pop();
+  const originalPath = new URL(item.url).pathname;
+  const originalTorrent = /\.torrent$/i.test(originalPath);
+  const torrent = originalTorrent || /\.torrent$/i.test(new URL(url).pathname) || /\.torrent$/i.test(filename || "");
+  let completed = item.state === "complete";
+  if (item.state !== "in_progress" && !(torrent && completed)) return;
   const { enabled } = await chrome.storage.local.get({ enabled: true });
   if (!enabled) return;
 
-  await chrome.downloads.cancel(item.id);
+  let canceled = false;
   try {
-    // 小文件可能在取消前已经下载完毕，应保留原文件和历史记录。
-    const [current] = await chrome.downloads.search({ id: item.id });
-    if (current?.state === "complete") return;
-    await chrome.downloads.erase({ id: item.id });
+    if (!completed) {
+      try {
+        await chrome.downloads.cancel(item.id);
+        canceled = true;
+      } catch (error) {
+        const [current] = await chrome.downloads.search({ id: item.id });
+        if (current?.state !== "complete") throw error;
+      }
+      const [current] = await chrome.downloads.search({ id: item.id });
+      completed = current?.state === "complete";
+      if (completed && !torrent) return;
+      if (!completed) await chrome.downloads.erase({ id: item.id });
+    }
     const cookies = await chrome.cookies.getAll({ url });
     const response = await chrome.runtime.sendNativeMessage(hostName, {
       url,
       referrer: item.referrer || undefined,
-      filename: path.split("/").pop() || undefined,
+      filename: originalTorrent && !/\.torrent$/i.test(filename || "") ? originalPath.split("/").pop() : filename || undefined,
       directory: path.slice(0, path.lastIndexOf("/")) || undefined,
       cookies: cookies.map(({ name, value }) => name + "=" + value).join("; ") || undefined,
       userAgent: navigator.userAgent,
@@ -94,7 +110,7 @@ async function takeOver(item) {
     flashBadge();
   } catch (error) {
     console.error("拾雨接管失败，交回浏览器。", error.message);
-    await returnToBrowser(item.url);
+    if (canceled && !completed) await returnToBrowser(item.url);
   }
 }
 

@@ -65,6 +65,7 @@ extension DownloadStore {
               items[i].group != group || items[i].autoSorted != false else { return }
         let changed = items[i].group != group
         learnMove(i, to: group)
+        items[i].bt?.chosenFolder = nil
         items[i].group = group
         items[i].autoSorted = false
         if changed, let group, let name = categories[group]?.name {
@@ -135,6 +136,7 @@ extension DownloadStore {
     /// 下完按文件内容再判断一次；用户手动归过类的不动。返回改了的分类
     func resort(_ id: UUID) -> CategoryLearner.Suggestion? {
         guard let i = items.firstIndex(where: { $0.id == id }), items[i].autoSorted != false,
+              items[i].bt?.isDirectory != true,
               items[i].group == nil || items[i].autoSorted == true, let file = items[i].destination else { return nil }
         let content: [String]
         do {
@@ -183,6 +185,7 @@ extension DownloadStore {
             try FileManager.default.moveItem(at: source, to: target)
             items[i].destination = target
             items[i].name = name
+            if items[i].bt?.isDirectory == true { items[i].inode = FolderScan.inode(of: target) }
         } catch {
             showToast(language.pick("移动文件失败：", "Couldn't move the file: ") + error.localizedDescription)
         }

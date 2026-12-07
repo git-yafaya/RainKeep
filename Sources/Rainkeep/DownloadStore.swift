@@ -66,7 +66,10 @@ final class DownloadStore {
     /// 网络每恢复一次加一，等待重试的任务看到变化就立刻续传
     @ObservationIgnored var networkGeneration = 0
     @ObservationIgnored private var monitor: NWPathMonitor?
-    @ObservationIgnored private var stateFile: URL?
+    @ObservationIgnored private(set) var stateFile: URL?
+    @ObservationIgnored var aria2: BTDaemon?
+    @ObservationIgnored var btTransfers: [UUID: BTTransfer] = [:]
+    @ObservationIgnored var btImports: [UUID: Task<Void, Error>] = [:]
     @ObservationIgnored var watcher: FolderWatcher?
     /// 上次扫描时各文件夹、文件的 inode 对应哪个分类、任务；访达里改名、挪动后靠它认回来
     @ObservationIgnored var folderIDs: [UInt64: UUID] = [:]
@@ -199,6 +202,10 @@ final class DownloadStore {
 
     /// 浏览器扩展经 rainkeep://add 交来的下载；链接不合法直接拒绝
     func handle(_ url: URL) {
+        if (url.isFileURL || url.scheme?.lowercased() == "magnet"), BitTorrent.accepts(url) {
+            add(urls: [url], revealing: true)
+            return
+        }
         guard let request = BrowserRequest.parse(url) else {
             showToast(language.pick("无法识别的下载请求", "Unrecognized download request"))
             return
@@ -224,9 +231,21 @@ final class DownloadStore {
         var learned: CategoryLearner.Suggestion?
         var ids: [UUID] = []
         for task in tasks {
-            let fileName = task.fileName ?? Naming.fileName(from: task.url)
+            let magnet = task.url.scheme?.lowercased() == "magnet"
+            let fileName = magnet ? BitTorrent.magnetName(task.url) : task.fileName ?? Naming.fileName(from: task.url)
             var item = DownloadItem(name: fileName, url: task.url, size: 0)
-            item.features = LearnFeatures.make(url: task.url, referrer: task.referrer, fileName: fileName)
+            if BitTorrent.accepts(task.url, filename: task.fileName) {
+                var root = settings.downloadDir
+                if let folder = task.folder, !folder.standardizedFileURL.pathComponents.starts(with: root.standardizedFileURL.pathComponents) {
+                    root = folder
+                }
+                item.bt = BTDownload(stagingRoot: root, chosenFolder: task.folder)
+                if task.url.isFileURL {
+                    do { try importTorrent(task.url, for: item.id) }
+                    catch { item.status = .failed; item.message = describe(error) }
+                }
+            }
+            item.features = LearnFeatures.make(url: task.url, referrer: task.referrer, fileName: item.bt == nil ? fileName : "")
             if task.fileName == nil { item.guessedName = true }
             let destination: URL
             if let folder = task.folder {
@@ -243,6 +262,11 @@ final class DownloadStore {
             item.name = destination.lastPathComponent
             item.destination = destination
             if !task.headers.isEmpty { headers[item.id] = task.headers }
+            if item.bt != nil, Naming.isWebURL(task.url), BitTorrent.requiresScopedHeaders(task.headers) {
+                // 登录或一次性链接的描述文件先收好，排队期间退出也能使用已取得的原件。
+                let id = item.id
+                btImports[id] = Task { try await cacheTorrent(task.url, headers: task.headers, for: id) }
+            }
             items.append(item)
             ids.append(item.id)
         }
@@ -300,6 +324,9 @@ final class DownloadStore {
     /// 只从列表里清掉当前侧栏范围内的完成记录，磁盘上的文件不动；文件还在下载目录里的跟着磁盘走，不清
     func clearCompleted() {
         let before = items.count
+        for item in items where item.bt != nil && item.status == .completed && matches(item, selection) && !isMirrored(item) {
+            cleanBTFiles(item)
+        }
         items.removeAll { $0.status == .completed && matches($0, selection) && !isMirrored($0) }
         let cleared = before - items.count
         guard cleared > 0 else { return }
@@ -321,9 +348,30 @@ final class DownloadStore {
         items.removeAll { $0.id == id }
         let job = jobs.removeValue(forKey: id)
         job?.cancel()
+        let pendingImport = btImports.removeValue(forKey: id)
+        pendingImport?.cancel()
         headers[id] = nil
         serverNames[id] = nil
         reschedule()
+        if item.bt != nil {
+            Task {
+                await job?.value
+                _ = await pendingImport?.result
+                do {
+                    try await stopBT(id, removing: true)
+                    cleanBTFiles(item)
+                } catch {
+                    // RPC 未确认删除，保留任务和断点，用户可以再试。
+                    var retained = item
+                    retained.status = .failed
+                    retained.speed = 0
+                    retained.message = describe(error)
+                    items.append(retained)
+                    reschedule()
+                }
+            }
+            return
+        }
         guard item.status != .completed, let destination = item.destination else { return }
         removingDestinations.insert(destination)
         Task {
@@ -414,6 +462,7 @@ final class DownloadStore {
     /// 类型文件夹名固定跟系统语言，临时切界面语言不会让下载目录里中英文文件夹分家
     func directory(for item: DownloadItem) -> URL {
         if let group = item.group, categories[group] != nil { return folder(of: group) }
+        if let chosen = item.bt?.chosenFolder { return chosen }
         return settings.classify ? settings.downloadDir.appending(path: item.category.name(.system)) : settings.downloadDir
     }
 
@@ -423,9 +472,9 @@ final class DownloadStore {
     }
 
     /// 成品、断点和仍在清理的路径都占用名字。
-    func takenNames(in dir: URL) -> Set<String> {
+    func takenNames(in dir: URL, excluding id: UUID? = nil) -> Set<String> {
         let onDisk = (try? FileManager.default.contentsOfDirectory(atPath: dir.path)) ?? []  // 目录还没建时为空
-        let destinations = items.compactMap(\.destination) + removingDestinations
+        let destinations = items.compactMap { $0.id == id ? nil : $0.destination } + removingDestinations
         let planned = destinations
             .filter { $0.deletingLastPathComponent().path == dir.path }
             .map(\.lastPathComponent)

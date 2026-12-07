@@ -59,7 +59,7 @@ https://github.com/user-attachments/assets/73f4304a-95b8-45bb-af5c-0368590df9e2
 
 ## 从源码构建
 
-需要 macOS 14+ 和 Xcode.
+需要 Apple Silicon, macOS 14+ 和 Xcode. 首次打包会联网下载并编译 aria2 1.37.0 (BT 下载用), 之后复用 `.build/aria2/`. 钥匙串里有名为 `Rainkeep` 的代码签名证书时用它签名, 没有则用临时签名.
 
 ```bash
 ./scripts/make-app.sh && open .build/Rainkeep.app   # 调试版 App
@@ -77,3 +77,5 @@ DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer swift test
 ## 许可证
 
 [MIT](LICENSE) © 2026 yafaya
+
+App 内附带的 [aria2](https://github.com/aria2/aria2) 以 GPLv2 发布, 许可证和源码地址在 App 包的 `Contents/Resources/aria2/` 中.

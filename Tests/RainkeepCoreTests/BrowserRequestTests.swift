@@ -46,3 +46,11 @@ func rejectsInvalidBrowserRequests(_ raw: String) throws {
     let url = try #require(URL(string: raw))
     #expect(BrowserRequest.parse(url) == nil)
 }
+
+@Test func nestedMagnetPreservesQueryAndBrowserCannotImportLocalTorrent() throws {
+    let magnet = try #require(URL(string: "magnet:?xt=urn:btih:12345678&dn=a%2Bb+c&tr=https%3A%2F%2Fexample.org"))
+    let request = try #require(BrowserRequest(url: magnet, directory: "/Users/me/Downloads"))
+    #expect(BrowserRequest.parse(try BrowserRequest.url(for: request)) == request)
+    #expect(BrowserRequest(url: URL(fileURLWithPath: "/tmp/demo.torrent")) == nil)
+    #expect(BrowserRequest(url: magnet, filename: "../elsewhere") == nil)
+}

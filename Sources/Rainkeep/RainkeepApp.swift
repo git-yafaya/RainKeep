@@ -77,6 +77,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func application(_ application: NSApplication, open urls: [URL]) {
         launchedByURL = true
         for url in urls { store.handle(url) }
+        if urls.contains(where: { $0.isFileURL || $0.scheme?.lowercased() == "magnet" }) {
+            store.openMainWindow?()
+            application.activate()
+        }
+    }
+
+    func applicationWillTerminate(_ notification: Notification) {
+        store.aria2?.stop()
     }
 
     /// 主窗口关掉后点 Dock 图标，把它重新打开

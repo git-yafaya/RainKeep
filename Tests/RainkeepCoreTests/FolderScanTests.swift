@@ -48,3 +48,24 @@ import Testing
     #expect(decodedTree[category.id]?.inode == 42)
     #expect(try JSONDecoder().decode(DownloadItem.self, from: JSONEncoder().encode(item)).inode == 7)
 }
+
+@Test func scanKeepsRenamedTorrentFolderTogetherAndIgnoresStaging() throws {
+    let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+    let files = FileManager.default
+    defer { try? files.removeItem(at: root) }
+    for name in [".rainkeep-bt/job/album/disc", "work/album.png/disc", "Other"] {
+        try files.createDirectory(at: root.appending(path: name), withIntermediateDirectories: true)
+    }
+    try Data([1]).write(to: root.appending(path: ".rainkeep-bt/job/album.aria2"))
+    try Data([1]).write(to: root.appending(path: "work/album.png/disc/song"))
+    let album = root.appending(path: "work/album.png")
+    let inode = FolderScan.inode(of: album)
+    for name in ["work/album.png", "Other/renamed.part"] {
+        let target = root.appending(path: name)
+        if name.hasPrefix("Other/") { try files.moveItem(at: album, to: target) }
+        let scan = try #require(FolderScan(root: root, maxDepth: 3, typeFolders: ["Other"], taskDirectories: [inode]))
+        #expect(scan.folders.map(\.path) == [["work"]])
+        #expect(scan.files.map { $0.url.resolvingSymlinksInPath().path } == [target.resolvingSymlinksInPath().path])
+        #expect(scan.files[0].folder == (name.hasPrefix("Other/") ? [] : ["work"]))
+    }
+}
