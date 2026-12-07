@@ -2,7 +2,7 @@
 # 先运行 scripts/make-app.sh，再单独运行此联网探针。
 set -eu
 mode=${1:-magnet}
-[[ "$mode" == magnet || "$mode" == debian-resume ]] || { echo "usage: $0 [magnet|debian-resume [退出字节数]]" >&2; exit 2; }
+[[ "$mode" == magnet || "$mode" == debian-resume || "$mode" == delete || "$mode" == delete-live ]] || { echo "usage: $0 [magnet|debian-resume [退出字节数]|delete|delete-live]" >&2; exit 2; }
 setopt extended_glob
 unsetopt bg_nice
 cd "${0:A:h}/../../.."
@@ -46,14 +46,17 @@ fi
 export BT_PROBE_HELPER="$helper"
 cat > "$work/Contents/Helpers/aria2c" <<'HELPER'
 #!/bin/sh
+if [ "${BT_PROBE_PHASE:-}" = delete-live ]; then set -- "$@" --enable-dht=false --enable-dht6=false --interface=lo0; fi
 exec "$BT_PROBE_HELPER" "$@" --log="$BT_PROBE_LOG" --log-level=info
 HELPER
 chmod +x "$work/Contents/Helpers/aria2c"
+probe=Tests/Probes/BTMagnet/Probe.swift
+if [[ "$mode" == delete* ]]; then probe=Tests/Probes/BTDeletion/Probe.swift; fi
 swiftc -swift-version 6 -module-cache-path "$work/modules" -parse-as-library -I .build/debug .build/debug/RainkeepCore.o \
-    Sources/Rainkeep/*.swift~*RainkeepApp.swift Tests/Probes/BTMagnet/Probe.swift -o "$work/Probe"
+    Sources/Rainkeep/*.swift~*RainkeepApp.swift "$probe" -o "$work/Probe"
 run_phase() {
     local phase=$1 rc=0
-    export BT_PROBE_LOG="$work/$phase.log"
+    export BT_PROBE_LOG="$work/$phase.log" BT_PROBE_PHASE="$phase"
     "$work/Probe" "$work" "$checkpoint" "$phase" &
     probe_pid=$!
     wait "$probe_pid" || rc=$?
@@ -64,5 +67,5 @@ if [[ "$mode" == debian-resume ]]; then
     run_phase A || exit $?
     run_phase B || exit $?
 else
-    run_phase magnet || exit $?
+    run_phase "$mode" || exit $?
 fi

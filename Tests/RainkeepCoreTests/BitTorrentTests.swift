@@ -22,7 +22,6 @@ import Testing
     let parent = firstDir.deletingLastPathComponent()
     try fm.createDirectory(at: firstDir, withIntermediateDirectories: true)
     try fm.createDirectory(at: secondDir, withIntermediateDirectories: true)
-    try Data([1]).write(to: firstDir.appending(path: "partial.aria2"))
     try bt.removeStagingDirectory(for: first)
     #expect(!fm.fileExists(atPath: firstDir.path))
     #expect(fm.fileExists(atPath: secondDir.path))
@@ -55,6 +54,109 @@ import Testing
     try bt.removeStagingDirectory(for: id)
     #expect(try fm.destinationOfSymbolicLink(atPath: parent.path) == other.path)
     #expect(try Data(contentsOf: userFile) == Data([9]))
+}
+
+@Test func btCleanupPrunesUnreadableEmptyTaskWithAnActiveSibling() throws {
+    let fm = FileManager.default
+    let root = fm.temporaryDirectory.appending(path: UUID().uuidString)
+    defer { try? fm.removeItem(at: root) }
+    let bt = BTDownload(stagingRoot: root, chosenFolder: nil)
+    let id = UUID(), task = bt.stagingDirectory(for: id)
+    let sibling = bt.stagingDirectory(for: UUID())
+    try fm.createDirectory(at: sibling, withIntermediateDirectories: true)
+    try fm.createDirectory(at: task, withIntermediateDirectories: false, attributes: [.posixPermissions: 0])
+    let active = sibling.appending(path: "film.aria2")
+    try Data([1]).write(to: active)
+    defer { if fm.fileExists(atPath: task.path) { try? fm.setAttributes([.posixPermissions: 0o700], ofItemAtPath: task.path) } }
+    try bt.removeStagingDirectory(for: id)
+    #expect(!fm.fileExists(atPath: task.path))
+    #expect(try Data(contentsOf: active) == Data([1]))
+}
+
+private let cleanupHelper = URL(fileURLWithPath: #filePath)
+    .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+    .appending(path: ".build/Rainkeep.app/Contents/Helpers/aria2c")
+
+@Test(.enabled(if: FileManager.default.isExecutableFile(atPath: cleanupHelper.path)), arguments: [false, true])
+func btCleanupRemovesOnlyDeclaredFiles(_ magnet: Bool) throws {
+    let fm = FileManager.default
+    let root = fm.temporaryDirectory.appending(path: UUID().uuidString)
+    defer { try? fm.removeItem(at: root) }
+    let bt = BTDownload(stagingRoot: root, chosenFolder: nil)
+    let id = UUID(), task = bt.stagingDirectory(for: id)
+    let album = task.appending(path: "album")
+    try fm.createDirectory(at: album, withIntermediateDirectories: true)
+    let metadata = try #require(Data(base64Encoded: """
+        ZDQ6aW5mb2Q1OmZpbGVzbGQ2Omxlbmd0aGkxZTQ6cGF0aGwzOm9uZWVlZDY6bGVuZ3RoaTFlNDpwYXRobDM6dHdvZWVl
+        NDpuYW1lNTphbGJ1bTEyOnBpZWNlIGxlbmd0aGkxNjM4NGU2OnBpZWNlczIwOl+EWZgvn2GfSw2a8lQqIIblakvvNzpw
+        cml2YXRlaTFlZWU=
+        """, options: .ignoreUnknownCharacters))
+    // 即使 TMPDIR 在仓库内，也覆盖 macOS 系统临时路径经过符号链接的情形。
+    let alias = root.appending(path: "alias")
+    try fm.createSymbolicLink(at: alias, withDestinationURL: root)
+    let stateDirectory = alias.appending(path: "Rainkeep")
+    let torrents = stateDirectory.appending(path: "Torrents")
+    let receipt = torrents.appending(path: "\(id.uuidString)/source.torrent")
+    try fm.createDirectory(at: receipt.deletingLastPathComponent(), withIntermediateDirectories: true)
+    let cache = task.appending(path: "7dace87501155fb120f51cd74cf8b83d0dd6a84e.torrent")
+    try metadata.write(to: magnet ? cache : receipt)
+    let link = try #require(URL(string: "magnet:?xt=urn:btih:PWWOQ5IBCVP3CIHVDTLUZ6FYHUG5NKCO"))
+    let control = task.appending(path: "album.aria2")
+    let keep = album.appending(path: ".keep")
+    let notes = task.appending(path: "notes/keep.txt")
+    try fm.createDirectory(at: notes.deletingLastPathComponent(), withIntermediateDirectories: true)
+    for file in [control, album.appending(path: "one"), album.appending(path: "two"), keep, notes, task.appending(path: "notes.aria2")] {
+        try Data([7]).write(to: file)
+    }
+    try bt.removeStagingDirectory(for: id, source: magnet ? link : receipt, stateDirectory: stateDirectory, helper: cleanupHelper)
+    #expect(try fm.contentsOfDirectory(atPath: album.path) == [".keep"])
+    #expect(try Data(contentsOf: notes) == Data([7]))
+    #expect(try Data(contentsOf: task.appending(path: "notes.aria2")) == Data([7]))
+    #expect(!fm.fileExists(atPath: control.path) && !fm.fileExists(atPath: cache.path))
+
+    // 把真实的负载目录移开并换成符号链接，清单中的两个名字此时都在链接目标中。
+    try fm.removeItem(at: album)
+    let outside = root.appending(path: "other")
+    try fm.createDirectory(at: outside, withIntermediateDirectories: true)
+    try Data([9]).write(to: outside.appending(path: "one"))
+    try fm.createSymbolicLink(at: album, withDestinationURL: outside)
+    try metadata.write(to: receipt)
+    try bt.removeStagingDirectory(for: id, stateDirectory: stateDirectory, helper: cleanupHelper)
+    #expect(try Data(contentsOf: outside.appending(path: "one")) == Data([9]))
+    #expect(try fm.destinationOfSymbolicLink(atPath: album.path) == outside.path)
+
+    if magnet {
+        let foreign = Data("d4:infod6:lengthi1e4:name1:x12:piece lengthi16384e6:pieces20:00000000000000000000ee".utf8)
+        try foreign.write(to: cache)
+        #expect(throws: CocoaError.self) {
+            try bt.removeStagingDirectory(for: id, source: link, helper: cleanupHelper)
+        }
+        #expect(try Data(contentsOf: cache) == foreign)
+    } else {
+        let moved = root.appending(path: "other-torrents")
+        try fm.moveItem(at: torrents, to: moved)
+        try fm.createSymbolicLink(at: torrents, withDestinationURL: moved)
+        try Data([7]).write(to: control)
+        try bt.removeStagingDirectory(for: id, stateDirectory: stateDirectory, helper: cleanupHelper)
+        #expect(try Data(contentsOf: control) == Data([7]))
+    }
+}
+
+@Test func btCleanupPreservesASymlinkInPlaceOfTheTaskDirectory() throws {
+    let fm = FileManager.default
+    let root = fm.temporaryDirectory.appending(path: UUID().uuidString)
+    defer { try? fm.removeItem(at: root) }
+    let bt = BTDownload(stagingRoot: root, chosenFolder: nil)
+    let id = UUID(), task = bt.stagingDirectory(for: id)
+    try fm.createDirectory(at: task.deletingLastPathComponent(), withIntermediateDirectories: true)
+    let outside = root.appending(path: "backup")
+    try fm.createDirectory(at: outside, withIntermediateDirectories: false)
+    let marker = outside.appending(path: "x.aria2")
+    try Data([9]).write(to: marker)
+    try fm.createSymbolicLink(at: task, withDestinationURL: outside)
+    try bt.removeStagingDirectory(for: id)
+    #expect(try fm.destinationOfSymbolicLink(atPath: task.path) == outside.path)
+    #expect(try Data(contentsOf: marker) == Data([9]))
 }
 
 @Test func bitTorrentInputs() {

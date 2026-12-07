@@ -4,14 +4,19 @@ import RainkeepCore
 
 @MainActor
 final class BTDaemon {
-    let process = Process()
+    let process: Process
     let client: Aria2Client
     private var ready = false
 
-    init(in directory: URL) throws {
+    init(process: Process, client: Aria2Client) {
+        self.process = process
+        self.client = client
+    }
+
+    convenience init(in directory: URL) throws {
         let port = Int.random(in: 49152...65535)
         let secret = UUID().uuidString
-        client = Aria2Client(port: port, secret: secret)
+        self.init(process: Process(), client: Aria2Client(port: port, secret: secret))
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         process.executableURL = Bundle.main.bundleURL.appending(path: "Contents/Helpers/aria2c")
         process.currentDirectoryURL = directory
@@ -68,9 +73,13 @@ private extension DownloadItem {
 }
 
 extension DownloadStore {
+    private var btStateDirectory: URL? {
+        stateFile?.deletingLastPathComponent().resolvingSymlinksInPath()
+    }
+
     private func torrentDirectory(_ id: UUID) throws -> URL {
-        guard let stateFile else { throw CocoaError(.fileNoSuchFile) }
-        return stateFile.deletingLastPathComponent().appending(path: "Torrents/\(id.uuidString)", directoryHint: .isDirectory)
+        guard let btStateDirectory else { throw CocoaError(.fileNoSuchFile) }
+        return btStateDirectory.appending(path: BTDownload.torrentDirectoryPath(for: id), directoryHint: .isDirectory)
     }
 
     func importTorrent(_ file: URL, for id: UUID) throws {
@@ -87,10 +96,23 @@ extension DownloadStore {
 
     func cleanBTFiles(_ item: DownloadItem) {
         guard let bt = item.bt else { return }
-        do { try bt.removeStagingDirectory(for: item.id) }
-        catch { showToast(describe(error), long: true) }
-        do { try removeBTDirectory(torrentDirectory(item.id)) }
-        catch { showToast(describe(error), long: true) }
+        func removeSource() {
+            do { try removeBTDirectory(torrentDirectory(item.id)) }
+            catch { showToast(describe(error), long: true) }
+        }
+        if (try? bt.removeStagingDirectory(for: item.id)) == true {
+            removeSource()
+            return
+        }
+        let stateDirectory = item.status == .completed ? nil : btStateDirectory
+        Task {
+            do {
+                _ = try await Task.detached {
+                    try bt.removeStagingDirectory(for: item.id, source: item.url, stateDirectory: stateDirectory)
+                }.value
+            } catch { showToast(describe(error), long: true) }
+            removeSource()
+        }
     }
 
     private func removeBTDirectory(_ dir: URL) throws {
@@ -172,7 +194,9 @@ extension DownloadStore {
                 try publishBT(payload, for: id)
                 btTransfers[id] = nil
                 finish(id)
-                do { try bt.removeStagingDirectory(for: id) } catch { showToast(describe(error), long: true) }
+                do {
+                    _ = try await Task.detached { try bt.removeStagingDirectory(for: id, source: url) }.value
+                } catch { showToast(describe(error), long: true) }
                 return
             case .error, .removed:
                 btTransfers[id] = nil

@@ -9,27 +9,86 @@ public extension Naming {
 }
 
 public extension BTDownload {
-    func removeStagingDirectory(for id: UUID) throws {
-        let taskDirectory = stagingDirectory(for: id)
-        let parent = taskDirectory.deletingLastPathComponent().path
-        // 从真实的暂存目录删除任务，避免沿同名符号链接清理到别处的文件。
-        let fd = open(parent, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
-        guard fd >= 0 else {
-            let code = errno
-            if code == ENOENT || code == ENOTDIR || code == ELOOP { return }
-            throw NSError(domain: NSPOSIXErrorDomain, code: Int(code))
-        }
-        defer { close(fd) }
-        if removefileat(fd, taskDirectory.lastPathComponent, nil, UInt32(REMOVEFILE_RECURSIVE)) != 0 {
-            let code = errno
-            if code != ENOENT { throw NSError(domain: NSPOSIXErrorDomain, code: Int(code)) }
-        }
+    static func torrentDirectoryPath(for id: UUID) -> String { "Torrents/\(id.uuidString)" }
 
-        // rmdir 在同一次操作中检查并删除空目录；其他任务或用户文件仍在时会保留父目录。
-        if rmdir(parent) != 0 {
-            let code = errno
-            guard code != ENOTEMPTY, code != EEXIST, code != ENOENT, code != ENOTDIR else { return }
-            throw NSError(domain: NSPOSIXErrorDomain, code: Int(code))
+    /// 只传任务 ID 时仅移除空目录；返回 false 表示仍有内容。
+    @discardableResult
+    func removeStagingDirectory(for id: UUID, source: URL? = nil, stateDirectory: URL? = nil,
+                                helper: URL = Bundle.main.bundleURL.appending(path: "Contents/Helpers/aria2c")) throws -> Bool {
+        let parent = stagingDirectory(for: id).deletingLastPathComponent().path
+        guard let fd = try Self.openDirectory(AT_FDCWD, parent) else { return true }
+        defer { close(fd) }
+        let name = id.uuidString
+        let cleanup = Result {
+            let cache = BitTorrent.cachedTorrentName(source)
+            guard cache != nil || stateDirectory != nil else { return }
+            guard (try? Self.pruneDirectory(fd, name)) != true, let task = try Self.openDirectory(fd, name) else { return }
+            defer { close(task) }
+            let flags = O_NONBLOCK | O_NOFOLLOW_ANY
+            let seed: Int32?
+            if let cache {
+                seed = try Self.openEntry(task, cache, flags: flags)
+            } else if let stateDirectory, let base = try Self.openDirectory(AT_FDCWD, stateDirectory.path) {
+                defer { close(base) }
+                // 系统路径可能经过 /var；从状态目录开始，种子路径的每一级都禁止跟随符号链接。
+                let receipt = Self.torrentDirectoryPath(for: id) + "/source.torrent"
+                seed = try Self.openEntry(base, receipt, flags: flags)
+            } else { return }
+            guard let seed else { return }
+            let handle = FileHandle(fileDescriptor: seed, closeOnDealloc: true)
+            let paths = try BitTorrent.memberPaths(in: handle, helper: helper, expectedCache: cache)
+            if stateDirectory != nil {
+                for path in paths { try Self.removeFile(task, path[...]) }
+            }
+            if let cache { try Self.removeFile(task, [cache]) }
+        }
+        // 即使处理文件时出错，也单独检查两级目录是否已空。
+        let pruned = try Self.pruneDirectory(fd, name)
+        _ = try Self.pruneDirectory(AT_FDCWD, parent)
+        try cleanup.get()
+        return pruned
+    }
+
+    private static func openDirectory(_ fd: Int32, _ name: String) throws -> Int32? {
+        try openEntry(fd, name, flags: O_DIRECTORY | O_NOFOLLOW)
+    }
+
+    private static func openEntry(_ fd: Int32, _ name: String, flags: Int32) throws -> Int32? {
+        let entry = openat(fd, name, O_RDONLY | O_CLOEXEC | flags)
+        if entry >= 0 { return entry }
+        let code = errno
+        if code == ENOENT || code == ENOTDIR || code == ELOOP { return nil }
+        throw NSError(domain: NSPOSIXErrorDomain, code: Int(code))
+    }
+
+    /// 非空时保留目录；目录替换成文件或链接时也不碰。
+    private static func pruneDirectory(_ fd: Int32, _ name: String) throws -> Bool {
+        if unlinkat(fd, name, AT_REMOVEDIR) == 0 { return true }
+        let code = errno
+        switch code {
+        case ENOENT, ENOTDIR, ELOOP: return true
+        case ENOTEMPTY, EEXIST: return false
+        default: throw NSError(domain: NSPOSIXErrorDomain, code: Int(code))
+        }
+    }
+
+    private static func removeFile(_ fd: Int32, _ path: ArraySlice<String>) throws {
+        guard let name = path.first else { return }
+        if path.count > 1 {
+            guard let child = try openDirectory(fd, name) else { return }
+            defer { close(child) }
+            try removeFile(child, path.dropFirst())
+            _ = try pruneDirectory(fd, name)
+        } else {
+            var info = stat()
+            if fstatat(fd, name, &info, AT_SYMLINK_NOFOLLOW) != 0 {
+                let code = errno
+                if code == ENOENT || code == ENAMETOOLONG { return }
+                throw NSError(domain: NSPOSIXErrorDomain, code: Int(code))
+            }
+            if info.st_mode & S_IFMT == S_IFREG, unlinkat(fd, name, 0) != 0 && errno != ENOENT {
+                throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno))
+            }
         }
     }
 }
@@ -79,6 +138,80 @@ public enum BitTorrent {
             }
         }
         return hash ?? "magnet"
+    }
+
+    /// 让同一版本的 aria2 给出实际落盘名；多文件种子只删除清单内的叶子。
+    fileprivate static func memberPaths(in torrent: FileHandle, helper: URL, expectedCache: String?) throws -> [[String]] {
+        var info = stat()
+        guard fstat(torrent.fileDescriptor, &info) == 0, info.st_mode & S_IFMT == S_IFREG,
+              info.st_size <= maxMetadataSize else { throw CocoaError(.fileReadCorruptFile) }
+        let process = Process(), output = Pipe()
+        process.executableURL = helper
+        process.arguments = ["--no-conf", "--no-netrc", "--show-files", "--torrent-file=/dev/stdin"]
+        process.standardInput = torrent
+        process.standardOutput = output
+        process.standardError = FileHandle.nullDevice
+        try process.run()
+        let data = output.fileHandleForReading.readDataToEndOfFile()
+        process.waitUntilExit()
+        guard process.terminationStatus == 0, let text = String(data: data, encoding: .utf8),
+              let header = text.range(of: "\nFiles:\nidx|path/length\n", options: .backwards) else {
+            throw CocoaError(.fileReadCorruptFile)
+        }
+        let prefix = text[..<header.lowerBound]
+        guard let line = prefix.split(separator: "\n").last, line.hasPrefix("Magnet URI: "),
+              let magnet = URL(string: String(line.dropFirst("Magnet URI: ".count))),
+              expectedCache == nil || cachedTorrentName(magnet) == expectedCache else {
+            throw CocoaError(.fileReadCorruptFile)
+        }
+        var paths: [[String]] = []
+        for row in text[header.upperBound...].split(separator: "\n") {
+            guard let split = row.firstIndex(of: "|"),
+                  let index = Int(row[..<split].trimmingCharacters(in: .whitespaces)) else { continue }
+            let file = row[row.index(after: split)...].utf8
+            let path = file.dropFirst(2).split(separator: 0x2F, omittingEmptySubsequences: false)
+                .map { String(decoding: $0, as: UTF8.self) }
+            guard index == paths.count + 1, file.starts(with: [0x2E, 0x2F]), !path.isEmpty,
+                  path.allSatisfy({ !$0.isEmpty && $0 != "." && $0 != ".." && !$0.utf8.contains(0) }), paths.first?.first == nil || path.first == paths.first?.first
+            else { throw CocoaError(.fileReadCorruptFile) }
+            paths.append(path)
+        }
+        // 无 name 的种子会用输入文件名兜底，stdin.file 可能与下载时的实际名字不同。
+        guard let root = paths.first?.first, root != "stdin.file" else { return [] }
+        if let name = URLComponents(url: magnet, resolvingAgainstBaseURL: false)?.queryItems?.first(where: { $0.name == "dn" })?.value {
+            var base = name.utf8.split(separator: 0x2F, omittingEmptySubsequences: false).map { String(decoding: $0, as: UTF8.self) }
+            if !base.isEmpty, paths.allSatisfy({ $0.starts(with: base) }) {
+                base[base.count - 1] += ".aria2"
+                paths.append(base)
+            }
+        }
+        return paths
+    }
+
+    fileprivate static func cachedTorrentName(_ source: URL?) -> String? {
+        guard let source, source.scheme?.lowercased() == "magnet" else { return nil }
+        for item in URLComponents(url: source, resolvingAgainstBaseURL: false)?.percentEncodedQueryItems ?? [] {
+            guard item.name == "xt", let value = item.value?.removingPercentEncoding, value.hasPrefix("urn:btih:") else { continue }
+            let hash = value.dropFirst("urn:btih:".count)
+            if hash.utf8.count == 40, hash.allSatisfy({ $0.isASCII && $0.isHexDigit }) { return hash.lowercased() + ".torrent" }
+            // aria2 接受 Base32 的 info hash，但写入缓存时一律使用十六进制。
+            let alphabet = Array("ABCDEFGHIJKLMNOPQRSTUVWXYZ234567".utf8)
+            if hash.utf8.count == 32, hash.allSatisfy(\.isASCII) {
+                var bits = 0, buffer: UInt16 = 0
+                var bytes: [UInt8] = []
+                for letter in hash.uppercased().utf8 {
+                    guard let value = alphabet.firstIndex(of: letter) else { break }
+                    buffer = buffer << 5 | UInt16(value)
+                    bits += 5
+                    if bits >= 8 {
+                        bits -= 8
+                        bytes.append(UInt8(truncatingIfNeeded: buffer >> bits))
+                    }
+                }
+                if bytes.count == 20 { return bytes.map { String(format: "%02x", $0) }.joined() + ".torrent" }
+            }
+        }
+        return nil
     }
 
     static func safeName(_ name: String?) -> String? {
