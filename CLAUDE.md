@@ -53,3 +53,11 @@ DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer swift test
 3. `gh release create v<版本> dist/Rainkeep-<版本>.dmg --title "拾雨 Rainkeep <版本>" --notes-file <说明>`; 说明按全局 CLAUDE.md "中文文案" 的更新日志格式写, 正文不再重复标题
 
 App 用自签名证书 `Rainkeep` 签名 (2.0 及以前是临时签名, 用户从旧版升级后要重新授权一次 "下载" 文件夹), 没有公证, 别的 Mac 首次打开要在 "隐私与安全性" 里点 "仍要打开". `dist/`, `*.dmg` 已在 `.gitignore`, 不进仓库.
+
+<!-- agent-team:begin -->
+## Agent 团队 (临时)
+
+- 当前对话是主 leader, 只拆任务, 验收, 汇报; 副 leader 是 Codex (实现, 审查) 和 Gemini (文案审查), 任务只从 `.team/tasks/` 的任务单来, 报告写到 `.team/reports/`.
+- 只做任务单范围内的事, 不扩大范围; 没覆盖的情况写进报告的 "需要 leader 决定的事".
+- `CLAUDE.md`, `AGENTS.md`, `GEMINI.md` 只有主 leader 能改.
+<!-- agent-team:end -->
