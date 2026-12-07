@@ -2,6 +2,8 @@
 import Foundation
 
 public enum Format {
+    private static let maxETASeconds: Double = 99 * 24 * 60 * 60
+
     public static func bytes(_ value: Double) -> String {
         let units = ["B", "KB", "MB", "GB"]
         var amount = value
@@ -27,10 +29,16 @@ public enum Format {
         switch item.status {
         case .downloading:
             if let message = item.message { return "\(message) · \(progress)" }
+            let speed = bytes(item.speed)
             // 服务器没给长度时只能显示已下多少
-            guard item.size > 0 else { return "\(bytes(item.speed))/s · \(l.pick("已下", "downloaded")) \(bytes(Double(item.received)))" }
-            let remaining = Double(item.size - item.received) / max(item.speed, 1)
-            return "\(bytes(item.speed))/s · \(l.pick("剩 ", ""))\(eta(remaining, l))\(l.pick("", " left")) · \(progress)"
+            guard item.size > 0 else { return "\(speed)/s · \(l.pick("已下", "downloaded")) \(bytes(Double(item.received)))" }
+            if item.speed > 0, speed != bytes(0) {
+                let remaining = Double(item.size - item.received) / item.speed
+                if (0...maxETASeconds).contains(remaining) {
+                    return "\(speed)/s · \(l.pick("剩 ", ""))\(eta(remaining, l))\(l.pick("", " left")) · \(progress)"
+                }
+            }
+            return "\(speed)/s · \(progress)"
         case .queued: return "\(l.pick("排队中", "Queued")) · \(total)"
         case .paused: return "\(l.pick("已暂停", "Paused")) · \(progress)"
         case .failed: return "\(item.message ?? l.pick("连接中断", "Connection lost")) · \(progress)"

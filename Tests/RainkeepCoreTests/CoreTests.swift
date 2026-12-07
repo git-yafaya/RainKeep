@@ -68,6 +68,30 @@ import Testing
     #expect(Format.eta(90) == "2 分")
 }
 
+@Test(arguments: [0.0, 0.49, 0.5])
+func summaryHidesETAWhenSpeedDisplaysAsZero(_ speed: Double) {
+    var item = DownloadItem(name: "a.zip", size: 512, status: .downloading)
+    item.speed = speed
+    #expect(Format.summary(item) == "0 B/s · 0 B / 512 B")
+}
+
+@Test func summaryLimitsETATo99Days() {
+    var item = DownloadItem(name: "a.zip", size: 99 * 24 * 60 * 60, status: .downloading)
+    item.speed = 1
+    #expect(Format.summary(item) == "1 B/s · 剩 2376.0 小时 · 0 B / 8.2 MB")
+    item.size += 1
+    #expect(Format.summary(item) == "1 B/s · 0 B / 8.2 MB")
+}
+
+@Test func summaryUsesActualSpeedForETA() {
+    var item = DownloadItem(name: "a.zip", size: 2048, received: 1024, status: .downloading)
+    item.speed = 128
+    #expect(Format.summary(item, .en) == "128 B/s · 8 s left · 1 KB / 2 KB")
+    item.received = 2045
+    item.speed = 0.75
+    #expect(Format.summary(item) == "1 B/s · 剩 4 秒 · 2 KB / 2 KB")
+}
+
 @Test func retryOnlyTransientErrors() {
     #expect(Retry.isTransient(URLError(.networkConnectionLost)))
     #expect(Retry.isTransient(URLError(.timedOut)))
