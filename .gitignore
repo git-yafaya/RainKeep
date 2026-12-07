@@ -16,3 +16,8 @@ xcuserdata/
 # 打包产物
 dist/
 *.dmg
+
+# Agent 团队协作文件
+AGENTS.md
+GEMINI.md
+.team/
