@@ -13,15 +13,14 @@ swift build -c "$CONFIG"
 BIN_DIR=$(swift build -c "$CONFIG" --show-bin-path)
 APP=.build/Rainkeep.app
 
-mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources" "$APP/Contents/Helpers"
+# 每次从空包开始, 免得旧构建里已不再打包的文件混进新包。
+rm -rf "${APP:?}"
+mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources/aria2" "$APP/Contents/Helpers"
 cp "$BIN_DIR/Rainkeep" "$APP/Contents/MacOS/Rainkeep"
 cp "$BIN_DIR/RainkeepHost" "$APP/Contents/MacOS/RainkeepHost"
 cp assets/AppIcon.icns "$APP/Contents/Resources/AppIcon.icns"
 
-# 清掉旧构建留在生成包里的 Homebrew 库及其许可证。
 cp "$ARIA2_DIR/aria2c" "$APP/Contents/Helpers/aria2c"
-rm -rf "$APP/Contents/Frameworks" "$APP/Contents/Resources/aria2"
-mkdir -p "$APP/Contents/Resources/aria2"
 cp "$ARIA2_DIR/COPYING" "$ARIA2_DIR/SOURCES.txt" "$APP/Contents/Resources/aria2/"
 
 # 浏览器扩展随 App 带上，设置里点「接管」时复制到下载文件夹让用户拖进浏览器
