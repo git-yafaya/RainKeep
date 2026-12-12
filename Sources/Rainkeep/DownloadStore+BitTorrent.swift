@@ -181,7 +181,7 @@ extension DownloadStore {
                 return
             case .error, .removed:
                 btTransfers[id] = nil
-                throw status.failure
+                throw status.failure(in: transfer.fetchingTorrent ? incoming : stage, language: language)
             }
             try await Task.sleep(for: .milliseconds(200))
         }
