@@ -41,6 +41,20 @@ public struct Aria2Status: Decodable, Sendable {
         default: return NSError(domain: "aria2", code: Int(errorCode ?? "") ?? 1, userInfo: reason)
         }
     }
+
+    /// aria2 的写缓存失败也可能是磁盘已满，仅在实际写入目录不可用时替换错误说明。
+    public func failure(in directory: URL, language: Language) -> any Error {
+        let error = failure
+        let code = Int(errorCode ?? "") ?? 1
+        guard status == .error, (15...18).contains(code) || errorMessage?.hasPrefix("Write disk cache flush failure") == true
+        else { return error }
+        let files = FileManager.default
+        var isDirectory: ObjCBool = false
+        if files.fileExists(atPath: directory.path, isDirectory: &isDirectory), isDirectory.boolValue,
+           files.isWritableFile(atPath: directory.path) { return error }
+        let message = language.pick("下载位置不可用，请检查磁盘后重试", "Download location unavailable. Check the drive and try again.")
+        return NSError(domain: "aria2", code: code, userInfo: [NSLocalizedDescriptionKey: message])
+    }
     public var name: String? { BitTorrent.safeName(bittorrent?.info?.name) }
     public var isPayload: Bool { bittorrent?.mode == "single" || bittorrent?.mode == "multi" }
     public var isDirectory: Bool { bittorrent?.mode == "multi" }
