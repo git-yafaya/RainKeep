@@ -553,15 +553,26 @@ func customHeadersReachEveryRequest(ignoreRange: Bool) async throws {
     }
 }
 
-/// 同源跳转保留浏览器头，跨源后再跳回也不恢复；分段和整文件回退都要经过同一个规则。
-@Test(arguments: ["https://cdn.invalid", "http://engine.invalid", "https://engine.invalid:444"], [false, true])
-private func redirectsScopeBrowserHeaders(origin: String, ignoreRange: Bool) async throws {
+/// 同源及同主机默认端口升级保留浏览器头，降级或跨站后再跳回也不恢复。
+@Test(arguments: [
+    ("https://engine.invalid:443", "https://engine.invalid", true),
+    ("http://engine.invalid", "https://engine.invalid", true),
+    ("http://engine.invalid:80", "https://engine.invalid:443", true),
+    ("https://engine.invalid", "http://engine.invalid", false),
+    ("https://engine.invalid:443", "http://engine.invalid:80", false),
+    ("https://engine.invalid", "https://cdn.invalid", false),
+    ("https://engine.invalid", "https://engine.invalid:444", false),
+    ("http://engine.invalid:8080", "https://engine.invalid", false),
+    ("http://engine.invalid", "https://engine.invalid:8443", false),
+    ("http://engine.invalid", "https://cdn.invalid", false),
+], [false, true])
+private func redirectsScopeBrowserHeaders(origin: (from: String, to: String, keep: Bool), ignoreRange: Bool) async throws {
     let data = payload(2 * mib)
     try await withServer(Reply(body: data, ignoreRange: ignoreRange, headStatus: 405), segments: 2) { fixture in
         let id = fixture.job.url.lastPathComponent
-        let start = URL(string: "https://engine.invalid:443/start/\(id)")!
-        let same = fixture.job.url.appending(path: "same")
-        let other = URL(string: "\(origin)/\(id)")!
+        let start = URL(string: "\(origin.from)/start/\(id)")!
+        let same = URL(string: "\(origin.from)/same/\(id)")!
+        let other = URL(string: "\(origin.to)/other/\(id)")!
         let sameServer = Server(Reply(body: Data(), redirectTo: other))
         let otherServer = Server(Reply(body: Data(), redirectTo: fixture.job.url))
         EngineProtocol.register(Server(Reply(body: Data(), redirectTo: same)), at: start)
@@ -582,8 +593,8 @@ private func redirectsScopeBrowserHeaders(origin: String, ignoreRange: Bool) asy
             #expect(req.value(forHTTPHeaderField: "Referer") == "https://engine.invalid/page")
         }
         for req in otherServer.allRequests + requests {
-            #expect(req.value(forHTTPHeaderField: "Cookie") == nil)
-            #expect(req.value(forHTTPHeaderField: "Referer") == nil)
+            #expect(req.value(forHTTPHeaderField: "Cookie") == (origin.keep ? "session=example" : nil))
+            #expect(req.value(forHTTPHeaderField: "Referer") == (origin.keep ? "https://engine.invalid/page" : nil))
             #expect(req.value(forHTTPHeaderField: "User-Agent") == "Test")
             #expect(req.value(forHTTPHeaderField: "Accept-Encoding") == "identity")
         }

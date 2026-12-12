@@ -13,8 +13,11 @@ class EngineRedirect: NSObject, URLSessionTaskDelegate, @unchecked Sendable {
                     newRequest next: URLRequest) async -> URLRequest? {
         guard let source = request.url, let target = next.url, Naming.isWebURL(target), target.host?.isEmpty == false else { return nil }
         func port(_ url: URL) -> Int { url.port ?? (url.scheme?.lowercased() == "https" ? 443 : 80) }
-        if source.scheme?.lowercased() != target.scheme?.lowercased()
-            || source.host?.lowercased() != target.host?.lowercased() || port(source) != port(target) {
+        let from = source.scheme?.lowercased(), to = target.scheme?.lowercased()
+        let sameEndpoint = from == to && port(source) == port(target)
+        // 仅放行同主机默认端口的 HTTPS 升级，降级和自定义端口跳转仍移除凭据。
+        let upgrade = from == "http" && port(source) == 80 && to == "https" && port(target) == 443
+        if source.host?.lowercased() != target.host?.lowercased() || !(sameEndpoint || upgrade) {
             request.httpShouldHandleCookies = false
             // macOS 上给 allHTTPHeaderFields 赋值会合并旧值，必须逐项删除。
             for (field, _) in request.allHTTPHeaderFields ?? [:] {
