@@ -16,7 +16,17 @@ public extension BTDownload {
     func removeStagingDirectory(for id: UUID, source: URL? = nil, stateDirectory: URL? = nil,
                                 helper: URL = Bundle.main.bundleURL.appending(path: "Contents/Helpers/aria2c")) throws -> Bool {
         let parent = stagingDirectory(for: id).deletingLastPathComponent().path
-        guard let fd = try Self.openDirectory(AT_FDCWD, parent) else { return true }
+        guard let fd = try Self.openDirectory(AT_FDCWD, parent) else {
+            // 外置卷离线时看不到暂存目录，不能当作未完成任务的断点已经清空。
+            if stateDirectory != nil {
+                var isDirectory: ObjCBool = false
+                guard FileManager.default.fileExists(atPath: stagingRoot.path, isDirectory: &isDirectory),
+                      isDirectory.boolValue else {
+                    throw CocoaError(.fileReadNoSuchFile, userInfo: [NSFilePathErrorKey: stagingRoot.path])
+                }
+            }
+            return true
+        }
         defer { close(fd) }
         let name = id.uuidString
         let cleanup = Result {

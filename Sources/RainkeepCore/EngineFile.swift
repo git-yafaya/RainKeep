@@ -28,8 +28,15 @@ private struct EngineState: Codable {
     let resource: EngineResource
     var segments: [EngineSegment]
 
+    static func load(from manifest: URL) -> Self? {
+        guard (try? manifest.resourceValues(forKeys: [.isRegularFileKey]))?.isRegularFile == true,
+              let data = try? Data(contentsOf: manifest) else { return nil }
+        return try? JSONDecoder().decode(Self.self, from: data)
+    }
+
     func canResume(_ current: EngineResource, fileSize: Int64) -> Bool {
-        guard resource == current, let total = current.total, fileSize <= total,
+        // 同一链接可能换成了同样大小的文件；没有可用于 If-Range 的版本信息就不能接着旧断点写。
+        guard current.ifRange != nil, resource == current, let total = current.total, fileSize <= total,
               !segments.isEmpty else { return false }
         var boundary: Int64 = 0
         for segment in segments.sorted(by: { $0.start < $1.start }) {
@@ -39,6 +46,14 @@ private struct EngineState: Codable {
             boundary = end
         }
         return boundary == total
+    }
+}
+
+public extension DownloadEngine {
+    /// 只确认续传清单属于该链接，能否续传还要等服务器返回版本信息。
+    static func hasCheckpoint(for url: URL, at destination: URL) -> Bool {
+        let manifest = destination.appendingPathExtension("part").appendingPathExtension("json")
+        return EngineState.load(from: manifest)?.resource.url == url
     }
 }
 
@@ -65,15 +80,19 @@ final class EngineFile: @unchecked Sendable {
         rangeConcurrency = plan.first?.end == nil ? 0 : plan.count
         state = EngineState(resource: resource, segments: plan)
 
+        // 分配任务名和真正落盘之间，其他程序也可能创建同名文件。
         let exists = FileManager.default.fileExists(atPath: part.path)
+        let saved = EngineState.load(from: manifest)
+        if exists || FileManager.default.fileExists(atPath: manifest.path) {
+            guard saved?.resource.url == job.url,
+                  !exists || (try? part.resourceValues(forKeys: [.isRegularFileKey]))?.isRegularFile == true
+            else { throw CocoaError(.fileWriteFileExists) }
+        }
         if !exists { try Data().write(to: part, options: .withoutOverwriting) }
         handle = try FileHandle(forWritingTo: part)
-        if exists, plan.first?.end != nil, FileManager.default.fileExists(atPath: manifest.path) {
-            let data = try Data(contentsOf: manifest)
+        if exists, plan.first?.end != nil, let saved {
             let size = try handle.seekToEnd()
-            // 损坏的记录无法证明哪些字节有效，只能重新下载。
-            if let saved = try? JSONDecoder().decode(EngineState.self, from: data),
-               let size = Int64(exactly: size), saved.canResume(resource, fileSize: size) {
+            if let size = Int64(exactly: size), saved.canResume(resource, fileSize: size) {
                 state = saved
                 return
             }
@@ -147,18 +166,29 @@ final class EngineFile: @unchecked Sendable {
         try lock.withLock { try save() }
     }
 
+    /// 访达移动目录后，打开的句柄仍指向原文件，但旧路径可能已经被别的文件占用。
+    private func checkPartLocation() throws {
+        var opened = stat(), current = stat()
+        guard fstat(handle.fileDescriptor, &opened) == 0, lstat(part.path, &current) == 0,
+              opened.st_dev == current.st_dev, opened.st_ino == current.st_ino else {
+            throw CocoaError(.fileNoSuchFile, userInfo: [NSFilePathErrorKey: part.path])
+        }
+    }
+
     private func save() throws {
         try handle.synchronize()
+        try checkPartLocation()
         try JSONEncoder().encode(state).write(to: manifest, options: .atomic)
         lastSave = .now
     }
 
     func finish(at destination: URL) throws -> URL {
         try checkpoint()
-        try handle.close()
         try Task.checkCancellation()
+        try checkPartLocation()
+        try handle.close()
         try FileManager.default.moveItem(at: part, to: destination)
-        try? FileManager.default.removeItem(at: manifest)  // 成品已交付，清单删不掉不影响结果
+        _ = unlink(manifest.path)  // 成品已交付，清单删不掉不影响结果
         lock.withLock { report() }
         return destination
     }

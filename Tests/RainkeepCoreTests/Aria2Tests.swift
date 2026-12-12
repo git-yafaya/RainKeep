@@ -64,6 +64,8 @@ private func rpcFixture(_ reply: @escaping @Sendable (String, [Any]) throws -> [
         let gid = try #require(params.first as? String)
         switch method {
         case "aria2.tellStatus":
+            let fields = try #require(params.last as? [String])
+            #expect(Set(["connections", "verifiedLength", "verifyIntegrityPending"]).isSubset(of: fields))
             var result: [String: Any] = ["gid": gid, "status": "complete", "completedLength": "6000000000",
                                          "totalLength": "6000000000", "downloadSpeed": "0"]
             if gid == "metadata" {

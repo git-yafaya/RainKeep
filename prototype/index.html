@@ -746,12 +746,15 @@ const STRINGS = {
     confirmTrash: (n) => `删除「${n}」？文件会移到废纸篓`, confirmDiscard: (n) => `删除「${n}」？已下载的部分会一起删除`,
     trashed: (n) => `已将「${n}」移到废纸篓`,
     queued: '排队中', paused: '已暂停', failed: '连接中断', left: '剩',
+    btQueue: '等待 BT 引擎…', btFetch: '正在下载种子文件…', btMetadata: '正在获取种子信息…',
+    btPending: '等待校验…', btVerify: '正在校验文件…', btSearch: '正在寻找下载源…', btWait: (n) => `等待数据（${n} 个连接）`,
     sec: '秒', min: '分', hour: '小时',
     emptyAll: '把链接拖进来，或按 ⌘N', emptyFilter: '没有符合条件的任务',
     downloading: (n, speed) => `${n} 个下载中 · ${speed}/s`,
     finished: (name) => `下载完成：${name}`,
     newSub: '新建子分类', rename: '重命名', deleteGroup: '删除分类', moveTo: '移到分类', noGroup: '不放进分类',
     untitled: '未命名分类', invalidGroupName: '分类名不能包含 / 或 :',
+    hiddenGroupName: '分类名不能以点号开头', reservedGroupName: '这个名字已用于文件类型，请换个分类名',
     movedTo: (name) => `已移到「${name}」`, learned: (name) => `已按习惯归入「${name}」· 来源相似`,
     deleted: (name) => `已删除分类「${name}」，其中任务已保留`,
     browserStep1: '在浏览器扩展页右上角开启「开发者模式」',
@@ -789,12 +792,16 @@ const STRINGS = {
     confirmTrash: (n) => `Delete “${n}”? The file will be moved to the Trash.`, confirmDiscard: (n) => `Delete “${n}”? Downloaded data will be discarded.`,
     trashed: (n) => `Moved “${n}” to the Trash`,
     queued: 'Queued', paused: 'Paused', failed: 'Connection lost', left: '',
+    btQueue: 'Waiting for the BT engine…', btFetch: 'Downloading torrent file…', btMetadata: 'Fetching torrent metadata…',
+    btPending: 'Waiting to verify…', btVerify: 'Verifying files…', btSearch: 'Looking for sources…',
+    btWait: (n) => `Waiting for data (${n} ${n === 1 ? 'connection' : 'connections'})`,
     sec: 's', min: 'min', hour: 'h',
     emptyAll: 'Drop links here, or press ⌘N', emptyFilter: 'No matching tasks',
     downloading: (n, speed) => `${n} downloading · ${speed}/s`,
     finished: (name) => `Downloaded: ${name}`,
     newSub: 'New Subcategory', rename: 'Rename', deleteGroup: 'Delete Category', moveTo: 'Move to', noGroup: 'No category',
     untitled: 'Untitled Category', invalidGroupName: 'Category name cannot contain / or :',
+    hiddenGroupName: 'Category names cannot start with a dot', reservedGroupName: 'That name is reserved for a file type',
     movedTo: (name) => `Moved to “${name}”`, learned: (name) => `Auto-sorted into “${name}” · similar source`,
     deleted: (name) => `Deleted “${name}” (tasks kept)`,
     browserStep1: 'Turn on “Developer mode” at the top right of the Extensions page',
@@ -1057,7 +1064,11 @@ function commitRename(input, id) {
   const name = input.value.trim();
   const group = groupById(id);
   if (group && name) {
-    if (name === '.' || name === '..' || /[/:]/.test(name)) toast(t('invalidGroupName'), true);
+    const reserved = !group.parent && TYPES.some(({ id }) =>
+      Object.values(STRINGS).some((strings) => strings[id].toLowerCase() === name.toLowerCase()));
+    if (reserved) toast(t('reservedGroupName'), true);
+    else if (name.startsWith('.')) toast(t('hiddenGroupName'), true);
+    else if (/[/:]/.test(name)) toast(t('invalidGroupName'), true);
     else group.name = name;
   }
   renamingId = null;
@@ -1104,6 +1115,10 @@ function fmtEta(seconds) {
 
 function metaText(task) {
   const progress = `${fmtBytes(task.done)} / ${fmtBytes(task.size)}`;
+  if (task.status === 'downloading' && task.btPhase && !task.speed) {
+    const message = t(task.btPhase, task.connections);
+    return task.size ? `${message} · ${progress}` : message;
+  }
   switch (task.status) {
     case 'downloading': return `${fmtBytes(task.speed)}/s · ${t('left')} ${fmtEta((task.size - task.done) / (task.speed || 1))} · ${progress}`.replace('·  ', '· ');
     case 'queued':      return `${t('queued')} · ${fmtBytes(task.size)}`;

@@ -19,10 +19,12 @@ public struct Aria2Status: Decodable, Sendable {
     fileprivate let followedBy: [String]?
     private let bittorrent: Torrent?
     private let total, completed, speed: String
+    private let connections, verifiedLength, verifyIntegrityPending: String?
     fileprivate var files: [File]?
 
     private enum CodingKeys: String, CodingKey {
         case gid, status, errorMessage, errorCode, followedBy, bittorrent, files
+        case connections, verifiedLength, verifyIntegrityPending
         case total = "totalLength", completed = "completedLength", speed = "downloadSpeed"
     }
 
@@ -42,6 +44,19 @@ public struct Aria2Status: Decodable, Sendable {
     public var name: String? { BitTorrent.safeName(bittorrent?.info?.name) }
     public var isPayload: Bool { bittorrent?.mode == "single" || bittorrent?.mode == "multi" }
     public var isDirectory: Bool { bittorrent?.mode == "multi" }
+
+    /// 连接数可能包含还没握手的节点和 HTTP 镜像，不能据此断言有多少人在做种。
+    public func progressMessage(_ language: Language, fetchingTorrent: Bool) -> String? {
+        if status == .waiting { return language.pick("等待 BT 引擎…", "Waiting for the BT engine…") }
+        guard status == .active else { return nil }
+        if fetchingTorrent { return language.pick("正在下载种子文件…", "Downloading torrent file…") }
+        if !isPayload { return language.pick("正在获取种子信息…", "Fetching torrent metadata…") }
+        if verifyIntegrityPending == "true" { return language.pick("等待校验…", "Waiting to verify…") }
+        if verifiedLength != nil { return language.pick("正在校验文件…", "Verifying files…") }
+        guard downloadSpeed == 0, let count = connections.flatMap(Int.init) else { return nil }
+        if count == 0 { return language.pick("正在寻找下载源…", "Looking for sources…") }
+        return language.pick("等待数据（\(count) 个连接）", "Waiting for data (\(count) \(count == 1 ? "connection" : "connections"))")
+    }
 
     /// aria2 会转义种子内的名字，交付时用实际文件清单确定暂存目录下的唯一成品。
     public func payload(in directory: URL) -> URL? {
@@ -160,7 +175,8 @@ public struct Aria2Client: Sendable {
     }
 
     private func currentStatus(_ gid: String) async throws -> Aria2Status {
-        let keys = ["gid", "status", "totalLength", "completedLength", "downloadSpeed", "errorMessage", "errorCode", "followedBy", "bittorrent"]
+        let keys = ["gid", "status", "totalLength", "completedLength", "downloadSpeed", "errorMessage", "errorCode",
+                    "followedBy", "bittorrent", "connections", "verifiedLength", "verifyIntegrityPending"]
         var result: Aria2Status = try await call("tellStatus", [gid, keys])
         while let child = result.followedBy?.first {
             result = try await call("tellStatus", [child, keys])

@@ -38,6 +38,20 @@ import Testing
     try bt.removeStagingDirectory(for: second)
 }
 
+@Test func btCleanupDistinguishesOfflineRootFromMissingStagingDirectory() throws {
+    let fm = FileManager.default
+    let root = fm.temporaryDirectory.appending(path: UUID().uuidString)
+    let volume = root.appending(path: "volume")
+    let bt = BTDownload(stagingRoot: volume, chosenFolder: nil)
+    let id = UUID()
+    try fm.createDirectory(at: root, withIntermediateDirectories: true)
+    defer { try? fm.removeItem(at: root) }
+
+    #expect(throws: CocoaError.self) { try bt.removeStagingDirectory(for: id, stateDirectory: root) }
+    try fm.createDirectory(at: volume, withIntermediateDirectories: false)
+    #expect(try bt.removeStagingDirectory(for: id, stateDirectory: root))
+}
+
 @Test func btCleanupPreservesASymlinkedParentAndItsContents() throws {
     let fm = FileManager.default
     let root = fm.temporaryDirectory.appending(path: UUID().uuidString)
