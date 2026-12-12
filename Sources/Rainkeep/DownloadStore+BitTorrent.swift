@@ -25,7 +25,9 @@ final class BTDaemon {
             "--rpc-listen-port=\(port)", "--rpc-secret=\(secret)", "--stop-with-process=\(getpid())",
             "--seed-time=0", "--continue=true", "--check-integrity=true", "--auto-save-interval=1", "--max-concurrent-downloads=8",
             "--rpc-save-upload-metadata=false", "--rpc-max-request-size=\(BitTorrent.rpcMaxRequestSize)", "--auto-file-renaming=false",
+            // DHT 查询并行名额有限，尽早把无响应的节点让给下一批候选。
             "--dht-file-path=\(directory.appending(path: "dht.dat").path)", "--dht-entry-point=dht.libtorrent.org:25401",
+            "--dht-message-timeout=3",
         ]
         process.standardOutput = FileHandle.nullDevice
         process.standardError = FileHandle.nullDevice
@@ -94,25 +96,15 @@ extension DownloadStore {
         try await BitTorrent.downloadMetadata(url, to: directory.appending(path: "source.torrent"), headers: headers)
     }
 
-    func cleanBTFiles(_ item: DownloadItem) {
+    func cleanBTFiles(_ item: DownloadItem) async throws {
         guard let bt = item.bt else { return }
-        func removeSource() {
-            do { try removeBTDirectory(torrentDirectory(item.id)) }
-            catch { showToast(describe(error), long: true) }
-        }
-        if (try? bt.removeStagingDirectory(for: item.id)) == true {
-            removeSource()
-            return
-        }
+        let directory = try torrentDirectory(item.id)
         let stateDirectory = item.status == .completed ? nil : btStateDirectory
-        Task {
-            do {
-                _ = try await Task.detached {
-                    try bt.removeStagingDirectory(for: item.id, source: item.url, stateDirectory: stateDirectory)
-                }.value
-            } catch { showToast(describe(error), long: true) }
-            removeSource()
-        }
+        // 原种是确认暂存文件归属的依据，清理失败时保留它供下次重试。
+        _ = try await Task.detached {
+            try bt.removeStagingDirectory(for: item.id, source: item.url, stateDirectory: stateDirectory)
+        }.value
+        try removeBTDirectory(directory)
     }
 
     private func removeBTDirectory(_ dir: URL) throws {
@@ -160,18 +152,7 @@ extension DownloadStore {
             }
             btTransfers[id]?.gid = status.gid
             try Task.checkCancellation()
-            if !transfer.fetchingTorrent, status.isPayload {
-                let name = status.name
-                update(id) {
-                    if let name, $0.name != name || $0.bt?.isDirectory != status.isDirectory {
-                        $0.setPayloadName(name, isDirectory: status.isDirectory)
-                    }
-                    $0.received = status.completedLength
-                    $0.size = status.totalLength
-                    $0.speed = Double(status.downloadSpeed)
-                    $0.message = nil
-                }
-            }
+            applyBTProgress(status, to: id, fetchingTorrent: transfer.fetchingTorrent)
             switch status.status {
             case .active, .waiting:
                 break
@@ -204,6 +185,27 @@ extension DownloadStore {
             }
             try await Task.sleep(for: .milliseconds(200))
         }
+    }
+
+    // 先比较再写回，避免 aria2 连续返回相同进度时通知整个任务列表。
+    func applyBTProgress(_ status: Aria2Status, to id: UUID, fetchingTorrent: Bool = false) {
+        guard let i = items.firstIndex(where: { $0.id == id }) else { return }
+        var item = items[i]
+        let message = status.progressMessage(language, fetchingTorrent: fetchingTorrent)
+        // 种子文件和磁力元数据的大小不能拿来覆盖已保存的正文进度。
+        let payload = !fetchingTorrent && status.isPayload
+        let name = payload ? status.name : nil
+        let renamed = name != nil && (item.name != name || item.bt?.isDirectory != status.isDirectory)
+        let received = payload ? status.completedLength : item.received
+        let size = payload ? status.totalLength : item.size
+        let speed = payload ? Double(status.downloadSpeed) : 0
+        guard renamed || item.received != received || item.size != size || item.speed != speed || item.message != message else { return }
+        if renamed, let name { item.setPayloadName(name, isDirectory: status.isDirectory) }
+        item.received = received
+        item.size = size
+        item.speed = speed
+        item.message = message
+        items[i] = item
     }
 
     private func submitBT(_ id: UUID, url: URL, daemon: BTDaemon, source: URL, stage: URL, incoming: URL) async throws {
@@ -304,6 +306,8 @@ extension DownloadStore {
         item.inode = FolderScan.inode(of: target)
         if let inode = item.inode, target.standardizedFileURL.pathComponents.starts(with: settings.downloadDir.standardizedFileURL.pathComponents) {
             fileIDs[inode] = id
+            // 下一次文件夹扫描前也不能清掉这条记录，否则多文件成品会被当成普通分类。
+            mirrored.insert(id)
         }
         item.guessedName = nil
         items[i] = item

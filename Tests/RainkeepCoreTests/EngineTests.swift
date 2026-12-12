@@ -5,8 +5,8 @@ import Testing
 
 private struct Reply {
     var body: Data
-    var etag = "\"v1\""
-    var lastModified = "Sun, 01 Nov 2026 00:00:00 GMT"
+    var etag: String? = "\"v1\""
+    var lastModified: String? = "Sun, 01 Nov 2026 00:00:00 GMT"
     var ranges = true
     var ignoreRange = false
     var knownLength = true
@@ -17,6 +17,7 @@ private struct Reply {
     var pauseAfterBytes: [Int: Int] = [:]
     var badContentRange = false
     var disposition: String?
+    var redirectTo: URL?
 }
 
 private final class Server: @unchecked Sendable {
@@ -65,12 +66,21 @@ private final class EngineProtocol: URLProtocol, @unchecked Sendable {
             return
         }
         let reply = server.record(request)
+        if let target = reply.redirectTo {
+            let response = HTTPURLResponse(url: url, statusCode: 302, httpVersion: "HTTP/1.1",
+                                           headerFields: ["Location": target.absoluteString])!
+            var redirected = request
+            redirected.url = target
+            client?.urlProtocol(self, wasRedirectedTo: redirected, redirectResponse: response)
+            return
+        }
         let total = reply.body.count
         var bytes = 0..<total
         let isHead = request.httpMethod == "HEAD"
         var status = isHead ? (reply.headStatus ?? reply.status) : reply.status
-        var headers = ["Accept-Ranges": reply.ranges ? "bytes" : "none",
-                       "ETag": reply.etag, "Last-Modified": reply.lastModified]
+        var headers = ["Accept-Ranges": reply.ranges ? "bytes" : "none"]
+        headers["ETag"] = reply.etag
+        headers["Last-Modified"] = reply.lastModified
         if reply.omitAcceptRanges { headers.removeValue(forKey: "Accept-Ranges") }
         if let disposition = reply.disposition { headers["Content-Disposition"] = disposition }
         if status == 200, reply.ranges, !reply.ignoreRange,
@@ -226,6 +236,8 @@ private final class ProgressLog: @unchecked Sendable {
     let data = payload(4 * mib)
     try await withServer(Reply(body: data, stall: true), segments: 2) { fixture in
         try await fixture.pause(whenWritten: [0..<mib, (2 * mib)..<(3 * mib)], from: data)
+        #expect(DownloadEngine.hasCheckpoint(for: fixture.job.url, at: fixture.job.destination))
+        #expect(!DownloadEngine.hasCheckpoint(for: fixture.job.url.appending(path: "other"), at: fixture.job.destination))
         fixture.server.change { $0.stall = false }
         try await fixture.run()
         let gets = fixture.server.gets
@@ -233,6 +245,71 @@ private final class ProgressLog: @unchecked Sendable {
         #expect(ranges == ["bytes=\(mib)-\(2 * mib - 1)", "bytes=\(3 * mib)-\(4 * mib - 1)"])
         #expect(gets.count == 2)
         #expect(gets.allSatisfy { $0.value(forHTTPHeaderField: "If-Range") == "\"v1\"" })
+        try fixture.checkResult(data)
+    }
+}
+
+@Test func oldJobCannotPublishOrCheckpointInReplacedFolder() throws {
+    let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+    let dir = root.appending(path: "A")
+    try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let url = URL(string: "https://example.invalid/book.txt")!
+    let dest = dir.appending(path: "book.txt")
+    let response = try #require(HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil))
+    let file = try EngineFile(DownloadJob(url: url, destination: dest),
+                              resource: EngineResource(url, response), ranged: false) { _ in }
+    _ = try file.write(Data([1]), to: 0)
+    try FileManager.default.moveItem(at: dir, to: root.appending(path: "B"))
+    try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: false)
+    let other = dest.appendingPathExtension("part")
+    let manifest = other.appendingPathExtension("json")
+    try Data([2]).write(to: other)
+    try Data([3]).write(to: manifest)
+    #expect(throws: CocoaError.self) { try file.checkpoint() }
+    #expect(throws: CocoaError.self) { try file.finish(at: dest) }
+    #expect(try Data(contentsOf: other) == Data([2]))
+    #expect(try Data(contentsOf: manifest) == Data([3]))
+    #expect(!FileManager.default.fileExists(atPath: dest.path))
+}
+
+@Test(arguments: ["part", "part.json"])
+private func doesNotOverwriteUnrelatedPartialFiles(_ suffix: String) async throws {
+    try await withServer(Reply(body: Data([1, 2]))) { fixture in
+        let other = fixture.job.destination.appendingPathExtension(suffix)
+        try Data([3, 4]).write(to: other)
+        let error = await #expect(throws: CocoaError.self) { try await fixture.run() }
+        #expect(error?.code == .fileWriteFileExists)
+        #expect(try Data(contentsOf: other) == Data([3, 4]))
+        #expect(!FileManager.default.fileExists(atPath: fixture.job.destination.path))
+    }
+}
+
+@Test(arguments: [nil, "W/\"v1\""] as [String?])
+private func noUsableValidatorRestartsSameSizeFile(etag: String?) async throws {
+    let old = Data(repeating: 7, count: 2 * mib)
+    let new = payload(old.count)
+    let reply = Reply(body: old, etag: etag, lastModified: nil, stall: true)
+    try await withServer(reply, segments: 1) { fixture in
+        try await fixture.pause(whenWritten: [0..<mib], from: old)
+        fixture.server.change { $0.body = new; $0.stall = false }
+        try await fixture.run()
+        let request = try #require(fixture.server.gets.only)
+        #expect(request.value(forHTTPHeaderField: "Range") == "bytes=0-\(new.count - 1)")
+        try fixture.checkResult(new)
+    }
+}
+
+@Test func resumesWithLastModifiedAlone() async throws {
+    let data = payload(2 * mib)
+    let reply = Reply(body: data, etag: nil, stall: true)
+    try await withServer(reply, segments: 1) { fixture in
+        try await fixture.pause(whenWritten: [0..<mib], from: data)
+        fixture.server.change { $0.stall = false }
+        try await fixture.run()
+        let request = try #require(fixture.server.gets.only)
+        #expect(request.value(forHTTPHeaderField: "If-Range") == reply.lastModified)
+        #expect(request.value(forHTTPHeaderField: "Range") == "bytes=\(mib)-\(data.count - 1)")
         try fixture.checkResult(data)
     }
 }
@@ -471,6 +548,50 @@ func customHeadersReachEveryRequest(ignoreRange: Bool) async throws {
         } else {
             #expect(Set(ranges.dropFirst(2)) == ["bytes=0-1048575", "bytes=1048576-2097151"])
             #expect(requests.dropFirst(2).allSatisfy { $0.value(forHTTPHeaderField: "If-Range") == "\"v1\"" })
+        }
+        try fixture.checkResult(data)
+    }
+}
+
+/// 同源跳转保留浏览器头，跨源后再跳回也不恢复；分段和整文件回退都要经过同一个规则。
+@Test(arguments: ["https://cdn.invalid", "http://engine.invalid", "https://engine.invalid:444"], [false, true])
+private func redirectsScopeBrowserHeaders(origin: String, ignoreRange: Bool) async throws {
+    let data = payload(2 * mib)
+    try await withServer(Reply(body: data, ignoreRange: ignoreRange, headStatus: 405), segments: 2) { fixture in
+        let id = fixture.job.url.lastPathComponent
+        let start = URL(string: "https://engine.invalid:443/start/\(id)")!
+        let same = fixture.job.url.appending(path: "same")
+        let other = URL(string: "\(origin)/\(id)")!
+        let sameServer = Server(Reply(body: Data(), redirectTo: other))
+        let otherServer = Server(Reply(body: Data(), redirectTo: fixture.job.url))
+        EngineProtocol.register(Server(Reply(body: Data(), redirectTo: same)), at: start)
+        EngineProtocol.register(sameServer, at: same)
+        EngineProtocol.register(otherServer, at: other)
+        defer { for url in [start, same, other] { EngineProtocol.register(nil, at: url) } }
+
+        var job = fixture.job
+        job.url = start
+        job.headers = ["Cookie": "session=example", "Referer": "https://engine.invalid/page", "User-Agent": "Test"]
+        _ = try await DownloadEngine.run(job, session: fixture.session) { _ in }
+        let requests = fixture.server.allRequests
+        #expect(requests.first?.httpMethod == "HEAD")
+        #expect(sameServer.allRequests.count == requests.count)
+        #expect(otherServer.allRequests.count == requests.count)
+        for req in sameServer.allRequests {
+            #expect(req.value(forHTTPHeaderField: "Cookie") == "session=example")
+            #expect(req.value(forHTTPHeaderField: "Referer") == "https://engine.invalid/page")
+        }
+        for req in otherServer.allRequests + requests {
+            #expect(req.value(forHTTPHeaderField: "Cookie") == nil)
+            #expect(req.value(forHTTPHeaderField: "Referer") == nil)
+            #expect(req.value(forHTTPHeaderField: "User-Agent") == "Test")
+            #expect(req.value(forHTTPHeaderField: "Accept-Encoding") == "identity")
+        }
+        #expect(fixture.server.gets.first?.value(forHTTPHeaderField: "Range") == "bytes=0-0")
+        let transfers = fixture.server.gets.dropFirst()
+        #expect(transfers.count == (ignoreRange ? 1 : 2))
+        for req in transfers {
+            #expect(req.value(forHTTPHeaderField: "If-Range") == (ignoreRange ? nil : "\"v1\""))
         }
         try fixture.checkResult(data)
     }

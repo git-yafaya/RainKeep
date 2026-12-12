@@ -1,5 +1,6 @@
 // 自定义分类：新建、改名、删除、手动归类，以及按习惯自动归类和挪文件
 import AppKit
+import Darwin
 import RainkeepCore
 
 extension DownloadStore {
@@ -13,22 +14,46 @@ extension DownloadStore {
 
     /// 同级重名会落到同一个文件夹，所以默认名也加序号
     func newCategory(parent: UUID?) {
-        let name = Naming.uniqueName(language.pick("未命名分类", "Untitled Category"),
-                                     taken: Set(categories.children(of: parent).map(\.name)))
+        let directory = parent.map(folder(of:)) ?? settings.downloadDir
+        let taken = takenNames(in: directory).union(categories.children(of: parent).map(\.name))
+        let name = Naming.uniqueName(language.pick("未命名分类", "Untitled Category"), taken: taken)
         guard let category = categories.add(name, parent: parent) else { return }
         renaming = category.id
         justCreated = category.id
-        save()
     }
 
     /// 名字为空保持原名；含 / 或 : 这类不能当文件夹名的字符时也保持原名，并说明原因
     func rename(_ id: UUID, to name: String) {
-        let blank = name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
         let old = folder(of: id)
-        if categories.rename(id, to: name) {
-            if !moveFolder(of: id, from: old) { categories.rename(id, to: old.lastPathComponent) }
-        } else if !blank {
+        // 扫描会跳过隐藏目录和顶层类型目录，不能把分类改成下次扫描认不回来的名字。
+        let reserved = categories[id]?.parent == nil && Self.typeFolders.contains {
+            $0.caseInsensitiveCompare(trimmed) == .orderedSame
+        }
+        let valid = !reserved && !trimmed.hasPrefix(".") && categories.rename(id, to: name)
+        if reserved {
+            showToast(language.pick("这个名字已用于文件类型，请换个分类名", "That name is reserved for a file type"), long: true)
+        } else if trimmed.hasPrefix(".") {
+            showToast(language.pick("分类名不能以点号开头", "Category names cannot start with a dot"), long: true)
+        } else if !valid && !trimmed.isEmpty {
             showToast(language.pick("分类名不能包含 / 或 :", "Category name cannot contain / or :"), long: true)
+        }
+        if justCreated == id {
+            // 确认名字才建目录。编辑期间出现的同名文件或文件夹不属于这个草稿。
+            do {
+                let directory = folder(of: id)
+                try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
+                let inode = FolderScan.inode(of: directory)
+                if inode != 0 {
+                    categories.setInode(inode, of: id)
+                    folderIDs[inode] = id
+                }
+            } catch {
+                categories.remove(id)
+                showToast(language.pick("建分类文件夹失败：", "Couldn't create the category folder: ") + error.localizedDescription)
+            }
+        } else if valid, !moveFolder(of: id, from: old) {
+            categories.rename(id, to: old.lastPathComponent)
         }
         renaming = nil
         justCreated = nil
@@ -37,10 +62,7 @@ extension DownloadStore {
 
     /// 改名时按 Esc：刚新建还没起名的分类直接撤回，已有的分类保持原名
     func cancelRename(_ id: UUID) {
-        if justCreated == id {
-            removeIfEmpty(folder(of: id))
-            categories.remove(id)
-        }
+        if justCreated == id { categories.remove(id) }
         renaming = nil
         justCreated = nil
         save()
@@ -49,12 +71,14 @@ extension DownloadStore {
     /// 删分类连同子分类，里面的任务保留、只是不再归类；文件夹就是分类，所以下完的文件挪回下载目录，空文件夹删掉
     func deleteCategory(_ id: UUID) {
         guard let name = categories[id]?.name else { return }
-        let folder = folder(of: id)
+        let folder = folder(of: id).standardizedFileURL
+        let folders = categories.subtree(of: id).map { self.folder(of: $0) }
+            .sorted { $0.pathComponents.count > $1.pathComponents.count }
         dropCategory(id)
-        for item in items where item.destination?.path.hasPrefix(folder.path + "/") == true {
+        for item in items where item.destination?.standardizedFileURL.path.hasPrefix(folder.path + "/") == true {
             relocate(item.id, ungrouped: true)
         }
-        removeIfEmpty(folder)
+        for directory in folders { removeIfEmpty(directory) }
         save()
         showToast(language.pick("已删除分类「\(name)」，其中任务已保留", "Deleted “\(name)” (tasks kept)"))
     }
@@ -68,6 +92,7 @@ extension DownloadStore {
         items[i].bt?.chosenFolder = nil
         items[i].group = group
         items[i].autoSorted = false
+        items[i].ungroupOnCompletion = group == nil && items[i].status != .completed && items[i].bt == nil ? true : nil
         if changed, let group, let name = categories[group]?.name {
             relocate(id)
             showToast(language.pick("已移到「\(name)」", "Moved to “\(name)”"))
@@ -98,9 +123,15 @@ extension DownloadStore {
     private func moveFolder(of id: UUID, from old: URL) -> Bool {
         let new = folder(of: id)
         guard old.path != new.path, FileManager.default.fileExists(atPath: old.path) else { return true }
+        guard (try? old.resourceValues(forKeys: [.isDirectoryKey]))?.isDirectory == true else {
+            showToast(language.pick("原分类路径已不是文件夹", "The category path is no longer a folder"), long: true)
+            return false
+        }
         let prefix = old.path + "/"
-        // 正在写的文件跟着文件夹走了，引擎下完会找不到
-        guard !items.contains(where: { $0.status == .downloading && $0.destination?.path.hasPrefix(prefix) == true }) else {
+        // 暂停中的引擎退出前还要往原路径写最后一次断点。
+        guard !items.contains(where: {
+            ($0.status == .downloading || jobs[$0.id] != nil) && $0.destination?.path.hasPrefix(prefix) == true
+        }) else {
             showToast(language.pick("分类里有正在下载的任务，下完再改名", "Wait for downloads in this category to finish"), long: true)
             return false
         }
@@ -117,20 +148,23 @@ extension DownloadStore {
         return true
     }
 
-    /// 只剩空子文件夹和 .DS_Store 这类隐藏文件时才删，否则留着（下次扫描会把它当回分类）
+    /// 只清理已知分类的空目录。由系统在删除时确认目录仍为空，保留隐藏文件和新放进来的文件。
     private func removeIfEmpty(_ folder: URL) {
-        let files = FileManager.default
-        guard files.fileExists(atPath: folder.path),
-              let walker = files.enumerator(at: folder, includingPropertiesForKeys: [.isDirectoryKey], options: .skipsHiddenFiles)
-        else { return }
-        for case let url as URL in walker where (try? url.resourceValues(forKeys: [.isDirectoryKey]))?.isDirectory != true {
-            return
+        if (try? FileManager.default.contentsOfDirectory(atPath: folder.path)) == [".DS_Store"] {
+            let fd = Darwin.open(folder.path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW)
+            if fd >= 0 {
+                defer { close(fd) }
+                var info = stat()
+                if fstatat(fd, ".DS_Store", &info, AT_SYMLINK_NOFOLLOW) == 0, info.st_mode & S_IFMT == S_IFREG {
+                    unlinkat(fd, ".DS_Store", 0)
+                }
+            }
         }
-        do {
-            try files.removeItem(at: folder)
-        } catch {
-            showToast(language.pick("删除文件夹失败：", "Couldn't delete the folder: ") + error.localizedDescription)
-        }
+        guard rmdir(folder.path) != 0 else { return }
+        let code = errno
+        guard ![ENOENT, ENOTEMPTY, ENOTDIR, EEXIST].contains(code) else { return }
+        let error = NSError(domain: NSPOSIXErrorDomain, code: Int(code))
+        showToast(language.pick("删除文件夹失败：", "Couldn't delete the folder: ") + error.localizedDescription)
     }
 
     /// 下完按文件内容再判断一次；用户手动归过类的不动。返回改了的分类
@@ -171,13 +205,13 @@ extension DownloadStore {
     }
 
     /// 已完成且归了分类的文件挪到分类对应的文件夹，重名自动加序号；
-    /// ungrouped 时没分类的也挪（挪回下载目录），下完时不传，免得把浏览器里另选位置的文件挪走
+    /// ungrouped 仅用于用户明确取消归类，免得把浏览器里另选位置的文件挪走
     func relocate(_ id: UUID, ungrouped: Bool = false) {
         guard let i = items.firstIndex(where: { $0.id == id }), items[i].status == .completed,
               items[i].group != nil || ungrouped, let source = items[i].destination,
               FileManager.default.fileExists(atPath: source.path) else { return }
         let dir = directory(for: items[i])
-        guard source.deletingLastPathComponent().standardizedFileURL != dir.standardizedFileURL else { return }
+        guard source.deletingLastPathComponent().standardizedFileURL.path != dir.standardizedFileURL.path else { return }
         do {
             try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
             let name = Naming.uniqueName(source.lastPathComponent, taken: takenNames(in: dir))

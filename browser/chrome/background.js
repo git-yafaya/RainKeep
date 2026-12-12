@@ -1,5 +1,4 @@
 // 接管网页下载，宿主失败时把下载交回原浏览器。
-const browserRetries = new Map();
 const hostName = "com.yafaya.rainkeep";
 
 async function hello() {
@@ -13,29 +12,6 @@ async function hello() {
 
 chrome.runtime.onInstalled.addListener(hello);
 chrome.runtime.onStartup.addListener(hello);
-
-// 保存当前 URL 和浏览器分配的下载 ID，区分同时点击的相同链接。
-async function returnToBrowser(url) {
-  const retry = chrome.downloads.download({ url });
-  browserRetries.set(retry, url);
-  try {
-    await retry;
-  } catch (error) {
-    browserRetries.delete(retry);
-    throw error;
-  }
-}
-
-// onCreated 和 download() 的完成顺序取决于浏览器。
-async function isBrowserRetry(item) {
-  for (const [retry, url] of browserRetries) {
-    if (url === item.url && await retry.catch(() => undefined) === item.id) {
-      browserRetries.delete(retry);
-      return true;
-    }
-  }
-  return item.byExtensionId === chrome.runtime.id;
-}
 
 // 成功转交宿主后，在工具栏图标上短暂显示对勾；角标出错不影响接管流程。
 async function flashBadge() {
@@ -62,42 +38,43 @@ function settledPath(item) {
   });
 }
 
-// 取消后只传递目标站点的 Cookie、文件名和用户选的保存文件夹。
+// 宿主确认前保留浏览器原任务，失败时原地恢复，保留另存为位置和原始请求。
 async function takeOver(item) {
-  if (item.incognito) return;
+  if (item.incognito || item.byExtensionId === chrome.runtime.id) return;
   const pendingPath = await settledPath(item);
   const [settled] = await chrome.downloads.search({ id: item.id });
-  if (!settled) return;
+  if (!settled || settled.paused) return;
   item = settled;
   const url = item.finalUrl || item.url;
-  if (!/^https?:\/\//i.test(item.url) || !/^https?:\/\//i.test(url) ||
-      await isBrowserRetry(item)) return;
+  if (!/^https?:\/\//i.test(item.url) || !/^https?:\/\//i.test(url)) return;
   const path = item.filename || pendingPath;
   const filename = path.split("/").pop();
   const originalPath = new URL(item.url).pathname;
   const originalTorrent = /\.torrent$/i.test(originalPath);
   const torrent = originalTorrent || /\.torrent$/i.test(new URL(url).pathname) || /\.torrent$/i.test(filename || "");
-  let completed = item.state === "complete";
-  if (item.state !== "in_progress" && !(torrent && completed)) return;
+  if (item.state !== "in_progress" && !(torrent && item.state === "complete")) return;
   const { enabled } = await chrome.storage.local.get({ enabled: true });
   if (!enabled) return;
 
-  let canceled = false;
+  let paused = false;
   try {
-    if (!completed) {
+    if (item.state === "in_progress") {
       try {
-        await chrome.downloads.cancel(item.id);
-        canceled = true;
-      } catch (error) {
+        await chrome.downloads.pause(item.id);
+        paused = true;
+      } catch {
+        // 小种子可能在暂停之前已经落盘，这种情况保留原件。
         const [current] = await chrome.downloads.search({ id: item.id });
-        if (current?.state !== "complete") throw error;
+        if (current?.state !== "complete" || !torrent) return;
       }
-      const [current] = await chrome.downloads.search({ id: item.id });
-      completed = current?.state === "complete";
-      if (completed && !torrent) return;
-      if (!completed) await chrome.downloads.erase({ id: item.id });
     }
     const cookies = await chrome.cookies.getAll({ url });
+    if (paused) {
+      // 取 Cookie 时用户可能已经取消或自行恢复了下载。
+      const [current] = await chrome.downloads.search({ id: item.id });
+      if (current?.state === "complete" && torrent) paused = false;
+      else if (current?.state !== "in_progress" || !current.paused) return;
+    }
     const response = await chrome.runtime.sendNativeMessage(hostName, {
       url,
       referrer: item.referrer || undefined,
@@ -107,10 +84,16 @@ async function takeOver(item) {
       userAgent: navigator.userAgent,
     });
     if (response?.ok !== true) throw new Error(response?.error || "宿主未确认接管");
-    flashBadge();
   } catch (error) {
     console.error("拾雨接管失败，交回浏览器。", error.message);
-    if (canceled && !completed) await returnToBrowser(item.url);
+    if (paused) await chrome.downloads.resume(item.id);
+    return;
+  }
+  flashBadge();
+  // 已交给拾雨，即使清理浏览器记录失败也不能再启动第二份下载。
+  if (paused) {
+    await chrome.downloads.cancel(item.id);
+    await chrome.downloads.erase({ id: item.id });
   }
 }
 

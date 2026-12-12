@@ -7,6 +7,12 @@ enum RainkeepApp { static let mainWindow = "main" }
 private actor RemovalRPC {
     var states: [String: String] = [:]
     var requested: Set<String> = []
+    var publishedFile: String?
+
+    func complete(_ gid: String, file: URL) {
+        publishedFile = file.path
+        states[gid] = "complete"
+    }
 
     func acknowledge(_ gid: String) {
         states[gid] = states[gid] == "paused" ? nil : "removed"
@@ -26,8 +32,11 @@ private actor RemovalRPC {
             reply["result"] = planned
         case "aria2.tellStatus":
             if let status = states[gid] {
-                reply["result"] = ["gid": gid, "status": status, "totalLength": "0", "completedLength": "0", "downloadSpeed": "0"]
+                var result: [String: Any] = ["gid": gid, "status": status, "totalLength": "0", "completedLength": "0", "downloadSpeed": "0"]
+                if status == "complete" { result["bittorrent"] = ["mode": "multi", "info": ["name": "album"]] }
+                reply["result"] = result
             } else { reply["error"] = ["code": 1, "message": "GID \(gid) is not found"] }
+        case "aria2.getFiles": reply["result"] = [["path": publishedFile ?? ""]]
         case "aria2.pause": states[gid] = "paused"; reply["result"] = gid
         case "aria2.forceRemove": requested.insert(gid); reply["result"] = gid
         default: throw URLError(.unsupportedURL)
@@ -118,15 +127,50 @@ private enum Probe {
             store.remove(id)
             if let rpc {
                 try await until { await rpc.requested.contains(transfer.gid) }
-                guard fm.fileExists(atPath: stage.path) else { throw CocoaError(.fileNoSuchFile) }
+                let pending = try SavedState.restore(from: Data(contentsOf: state))
+                guard fm.fileExists(atPath: stage.path), pending.items.contains(where: { $0.id == id && $0.status == .paused })
+                else { throw CocoaError(.fileNoSuchFile) }
+                // 在引擎确认停止前模拟外置卷掉线，挂回后须能用保留下来的原种清理。
+                let offline = root.appending(path: "offline")
+                if id == ids[1] { try fm.moveItem(at: settings.downloadDir, to: offline) }
                 await rpc.acknowledge(transfer.gid)
+                if id == ids[1] {
+                    try await until { store.items.contains { $0.id == id && $0.status == .failed } }
+                    let saved = try SavedState.restore(from: Data(contentsOf: state))
+                    let source = root.appending(path: BTDownload.torrentDirectoryPath(for: id) + "/source.torrent")
+                    try fm.moveItem(at: offline, to: settings.downloadDir)
+                    guard saved.items.contains(where: { $0.id == id && $0.status == .failed }),
+                          fm.fileExists(atPath: source.path), fm.fileExists(atPath: stage.appending(path: "episode.aria2").path)
+                    else { throw CocoaError(.fileReadUnknown) }
+                    store.remove(id)
+                    try await until { !fm.fileExists(atPath: source.path) }
+                    print("offline: retained task, source and checkpoint until retry")
+                }
             }
-            try await until { !fm.fileExists(atPath: stage.path) }
+            try await until {
+                guard !fm.fileExists(atPath: stage.path),
+                      let saved = try? SavedState.restore(from: Data(contentsOf: state)) else { return false }
+                return !saved.items.contains(where: { $0.id == id })
+            }
             let saved = try SavedState.restore(from: Data(contentsOf: state))
             guard !saved.items.contains(where: { $0.id == id }), try Data(contentsOf: marker) == Data([1]),
                   store.items.contains(where: { $0.id == ids[2] && $0.status == .downloading }) else { throw CocoaError(.fileReadUnknown) }
             print("\(item.status.rawValue): UUID removed after acknowledgement; sibling preserved")
         }
         print("queued and failed: UUID removed")
+        if let rpc {
+            guard let transfer = store.btTransfers[ids[2]] else { throw CocoaError(.fileReadUnknown) }
+            let album = sibling.appending(path: "album")
+            let file = album.appending(path: "track")
+            try fm.createDirectory(at: album, withIntermediateDirectories: false)
+            try Data([7]).write(to: file)
+            await rpc.complete(transfer.gid, file: file)
+            try await until { store.items.contains { $0.id == ids[2] && $0.status == .completed } }
+            store.clearCompleted()
+            store.syncWithFolder()
+            guard store.items.count == 1, store.items.first?.id == ids[2], store.items.first?.bt?.isDirectory == true
+            else { throw CocoaError(.fileReadUnknown) }
+            print("multi-file: clear before first scan preserved completed task")
+        }
     }
 }

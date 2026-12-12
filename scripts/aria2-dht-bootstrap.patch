@@ -1,42 +1,143 @@
 --- a/src/DHTEntryPointNameResolveCommand.h
 +++ b/src/DHTEntryPointNameResolveCommand.h
-@@ -45,6 +45,7 @@
- 
+@@ -36,6 +36,7 @@
+ #define D_DHT_ENTRY_POINT_NAME_RESOVE_COMMAND_H
+
+ #include "Command.h"
++#include "TimerA2.h"
+
+ #include <utility>
+ #include <vector>
+@@ -45,6 +46,7 @@
+
  namespace aria2 {
- 
+
 +class DHTTask;
  class DHTTaskQueue;
  class DHTTaskFactory;
  class DHTRoutingTable;
-@@ -77,6 +78,7 @@
-   int numSuccess_;
- 
+@@ -74,9 +76,11 @@
+
+   int family_;
+
+-  int numSuccess_;
+-
    bool bootstrapEnabled_;
++  std::pair<std::string, uint16_t> bootstrapAddress_;
 +  std::shared_ptr<DHTTask> entryPing_;
- 
++  Timer retryAt_ = Timer::zero();
++  int retries_ = 0;
+
    void addPingTask(const std::pair<std::string, uint16_t>& addr);
- 
+
 --- a/src/DHTEntryPointNameResolveCommand.cc
 +++ b/src/DHTEntryPointNameResolveCommand.cc
-@@ -138,6 +138,11 @@
+@@ -45,6 +45,7 @@
+ #include "DHTTaskFactory.h"
+ #include "DHTRoutingTable.h"
+ #include "DHTTask.h"
++#include "wallclock.h"
+ #include "RequestGroupMan.h"
+ #include "Logger.h"
+ #include "LogFactory.h"
+@@ -69,7 +70,6 @@
+       routingTable_{nullptr},
+       entryPoints_(std::begin(entryPoints), std::end(entryPoints)),
+       family_{family},
+-      numSuccess_{0},
+       bootstrapEnabled_{false}
+ {
+ #ifdef ENABLE_ASYNC_DNS
+@@ -104,7 +104,6 @@
+         }
+         else {
+           if (rv == 1) {
+-            ++numSuccess_;
+             std::pair<std::string, uint16_t> p(res.front(),
+                                                entryPoints_.front().second);
+             addPingTask(p);
+@@ -126,7 +125,6 @@
+           std::vector<std::string> addrs;
+           res.resolve(addrs, hostname);
+
+-          ++numSuccess_;
+           std::pair<std::string, uint16_t> p(addrs.front(),
+                                              entryPoints_.front().second);
+           addPingTask(p);
+@@ -137,10 +135,35 @@
+         entryPoints_.pop_front();
        }
      }
-     if (bootstrapEnabled_ && numSuccess_) {
-+      // 空路由表要等入口节点应答，才能发出第一次 find_node 查询。
-+      if (entryPing_ && !entryPing_->finished()) {
-+        e_->addCommand(std::unique_ptr<Command>(this));
-+        return false;
+-    if (bootstrapEnabled_ && numSuccess_) {
+-      taskQueue_->addPeriodicTask1(
+-          taskFactory_->createNodeLookupTask(localNode_->getID()));
+-      taskQueue_->addPeriodicTask1(taskFactory_->createBucketRefreshTask());
++    if (bootstrapEnabled_ && !bootstrapAddress_.first.empty()) {
++      // 入口静默时，缓存或其他来源已有节点也可以立即发起查找。
++      std::vector<std::shared_ptr<DHTNode>> nodes;
++      routingTable_->getClosestKNodes(nodes, localNode_->getID());
++      if (!nodes.empty()) {
++        taskQueue_->addPeriodicTask1(
++            taskFactory_->createNodeLookupTask(localNode_->getID()));
++        taskQueue_->addPeriodicTask1(taskFactory_->createBucketRefreshTask());
++        return true;
 +      }
-       taskQueue_->addPeriodicTask1(
-           taskFactory_->createNodeLookupTask(localNode_->getID()));
-       taskQueue_->addPeriodicTask1(taskFactory_->createBucketRefreshTask());
-@@ -156,7 +161,8 @@
++
++      // DNS 失败或本轮 ping 超时，间隔 2、4、8 秒重新解析同一入口。
++      if (!entryPing_ || entryPing_->finished()) {
++        if (retries_ >= 3) {
++          return true;
++        }
++        if (retryAt_.isZero()) {
++          retryAt_ = global::wallclock();
++          retryAt_.advance(std::chrono::seconds(2 << retries_));
++        }
++        else if (global::wallclock() >= retryAt_) {
++          entryPoints_.push_back(bootstrapAddress_);
++          entryPing_.reset();
++          retryAt_ = Timer::zero();
++          ++retries_;
++        }
++      }
++      e_->addCommand(std::unique_ptr<Command>(this));
++      return false;
+     }
+   }
+   catch (RecoverableException& e) {
+@@ -156,7 +179,8 @@
    entryNode->setIPAddress(addr.first);
    entryNode->setPort(addr.second);
- 
+
 -  taskQueue_->addPeriodicTask1(taskFactory_->createPingTask(entryNode, 10));
-+  entryPing_ = taskFactory_->createPingTask(entryNode, 10);
++  entryPing_ = taskFactory_->createPingTask(entryNode, bootstrapEnabled_ ? 3 : 10);
 +  taskQueue_->addPeriodicTask1(entryPing_);
  }
- 
+
  #ifdef ENABLE_ASYNC_DNS
+@@ -198,6 +222,9 @@
+ void DHTEntryPointNameResolveCommand::setBootstrapEnabled(bool f)
+ {
+   bootstrapEnabled_ = f;
++  if (f && !entryPoints_.empty()) {
++    bootstrapAddress_ = entryPoints_.front();
++  }
+ }
+
+ void DHTEntryPointNameResolveCommand::setTaskQueue(DHTTaskQueue* taskQueue)
+--- a/src/DHTMessageFactoryImpl.cc
++++ b/src/DHTMessageFactoryImpl.cc
+@@ -445,6 +445,14 @@
+       }
+     }
+   }
++  // 有些引导节点只返回下一跳，不提供发布用的 token。仅沿用已解析的节点，
++  // 不接收无 token 的 peer 列表。DHTPeerLookupTask 会跳过空 token 的发布。
++  if (!nodes.empty() &&
++      !rDict->containsKey(DHTGetPeersReplyMessage::TOKEN) &&
++      !rDict->containsKey(DHTGetPeersReplyMessage::VALUES)) {
++    return createGetPeersReplyMessage(remoteNode, std::move(nodes), {}, {},
++                                      transactionID);
++  }
+   const String* token = getString(rDict, DHTGetPeersReplyMessage::TOKEN);
+   return createGetPeersReplyMessage(remoteNode, std::move(nodes),
+                                     std::move(peers), token->s(),

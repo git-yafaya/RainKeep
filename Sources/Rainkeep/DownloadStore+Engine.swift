@@ -47,9 +47,11 @@ extension DownloadStore {
         let isBT = items[i].bt != nil
         let destination: URL
         if let existing = items[i].destination {
-            destination = existing
+            destination = isBT ? existing : httpDestination(existing, for: id, source: url)
         } else {
             destination = availableDestination(for: items[i])
+        }
+        if destination != items[i].destination {
             items[i].name = destination.lastPathComponent
             items[i].destination = destination
             save()
@@ -71,6 +73,12 @@ extension DownloadStore {
                 finish(id)
                 return
             } catch {
+                // 访达改名后旧路径上的写入可能先于目录事件报错。若扫描认回了目录，
+                // 它会取消当前任务，由 run 在旧引擎完全退出后按新路径调度。
+                if !isBT, !Task.isCancelled, (error as? CocoaError)?.code == .fileNoSuchFile
+                    || !FileManager.default.fileExists(atPath: destination.deletingLastPathComponent().path) {
+                    syncWithFolder()
+                }
                 if Task.isCancelled { return }
                 attempt += 1
                 guard Retry.isTransient(error), attempt < Retry.maxAttempts else {
@@ -128,7 +136,9 @@ extension DownloadStore {
         save()
         adoptServerName(id)
         let resorted = settings.learn ? resort(id) : nil
-        relocate(id)
+        let ungrouped = items.first(where: { $0.id == id })?.ungroupOnCompletion == true
+        relocate(id, ungrouped: ungrouped)
+        if ungrouped { update(id) { $0.ungroupOnCompletion = nil } }
         if let resorted {
             showToast(sortedMessage(resorted))
         } else if settings.notify, let name = items.first(where: { $0.id == id })?.name {
@@ -145,7 +155,9 @@ extension DownloadStore {
         items[i].guessedName = nil
         var renamed = items[i]
         renamed.name = name
-        let dir = directory(for: renamed)
+        // 浏览器选择了保存目录但没有指定文件名时，只更换名字，保留原来的目录。
+        let keepFolder = renamed.autoSorted == false && renamed.group == nil && renamed.ungroupOnCompletion != true
+        let dir = keepFolder ? source.deletingLastPathComponent() : directory(for: renamed)
         // 自己占着的名字不算重名，免得 a (1).zip 又被改成 a (2).zip
         let taken = takenNames(in: dir).subtracting(dir.path == source.deletingLastPathComponent().path ? [source.lastPathComponent] : [])
         let target = dir.appending(path: Naming.uniqueName(name, taken: taken))

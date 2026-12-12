@@ -10,9 +10,10 @@ url="https://github.com/aria2/aria2/releases/download/release-$version/$name"
 output="$cache/$version-arm64-macos14"
 bootstrap_patch="$PWD/scripts/aria2-dht-bootstrap.patch"
 webseed_patch="$PWD/scripts/aria2-webseed-failover.patch"
+handshake_patch="$PWD/scripts/aria2-peer-handshake.patch"
 source_record=$(
     printf '%s\n' 'https://github.com/aria2/aria2' "$url" ''
-    cat "$bootstrap_patch" "$webseed_patch"
+    cat "$bootstrap_patch" "$webseed_patch" "$handshake_patch"
 )
 mkdir -p "$cache"
 
@@ -64,6 +65,7 @@ else
     cd "$work/aria2-$version"
     patch -p1 < "$bootstrap_patch" >&2
     patch -p1 < "$webseed_patch" >&2
+    patch -p1 < "$handshake_patch" >&2
     ./configure --with-appletls --enable-bittorrent --without-openssl --without-gnutls \
         --without-libgmp --without-libnettle --without-libgcrypt --without-libssh2 \
         --without-sqlite3 --without-libcares --without-libxml2 --without-libexpat \

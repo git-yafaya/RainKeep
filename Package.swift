@@ -9,6 +9,6 @@ let package = Package(
         .target(name: "RainkeepCore"),
         .executableTarget(name: "Rainkeep", dependencies: ["RainkeepCore"]),
         .executableTarget(name: "RainkeepHost", dependencies: ["RainkeepCore"]),
-        .testTarget(name: "RainkeepCoreTests", dependencies: ["RainkeepCore"]),
+        .testTarget(name: "RainkeepCoreTests", dependencies: ["RainkeepCore", "Rainkeep"]),
     ]
 )
