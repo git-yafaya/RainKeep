@@ -19,6 +19,7 @@ public struct DownloadJob: Sendable {
 public struct DownloadProgress: Sendable {
     public var received: Int64
     public var total: Int64?
+    public var partialFileID: PartialFileID
     /// 服务器在 Content-Disposition 里给的文件名，没给是 nil
     public var serverName: String?
 }
@@ -59,7 +60,8 @@ struct EngineResource: Codable, Equatable {
     }
 
     var ifRange: String? {
-        if let etag, !etag.hasPrefix("W/") { return etag }
+        if let etag, !etag.isEmpty, !etag.hasPrefix("W/") { return etag }
+        guard let lastModified, !lastModified.isEmpty else { return nil }
         return lastModified
     }
 
@@ -138,7 +140,7 @@ public enum DownloadEngine {
     private static func probe(_ job: DownloadJob, _ session: URLSession) async throws -> (EngineResource, Bool, String?) {
         var head = request(job)
         head.httpMethod = "HEAD"
-        let (_, response) = try await session.data(for: head)
+        let (_, response) = try await session.data(for: head, delegate: EngineRedirect(head))
         guard let http = response as? HTTPURLResponse else { throw EngineError.invalidResponse }
         let headName = (200..<300).contains(http.statusCode) ? serverName(http) : nil
         if (200..<300).contains(http.statusCode), let ranges = http.value(forHTTPHeaderField: "Accept-Ranges") {
@@ -147,7 +149,7 @@ public enum DownloadEngine {
 
         var sample = request(job)
         sample.setValue("bytes=0-0", forHTTPHeaderField: "Range")
-        let (bytes, headers) = try await session.bytes(for: sample)
+        let (bytes, headers) = try await session.bytes(for: sample, delegate: EngineRedirect(sample))
         bytes.task.cancel()  // 只取响应头，服务器可能忽略 Range 并发送整个文件。
         try Task.checkCancellation()
         let sampled = try checked(headers)

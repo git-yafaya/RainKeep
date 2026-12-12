@@ -6,7 +6,7 @@
 - App 每次启动把宿主清单写进各浏览器数据目录的 `NativeMessagingHosts/com.yafaya.rainkeep.json`, 指向 App 包里的 `RainkeepHost`; App 挪了位置下次启动自动更新.
 - 扩展安装和浏览器启动时发一条 `{"type":"hello"}`, 宿主记到 `~/Library/Application Support/Rainkeep/extension.json`, 设置里据此显示 "已连接". 扩展被卸载后这条记录不会消失.
 
-仅接管 HTTP(S) 下载. 宿主失败时浏览器重新请求原链接. 依赖 POST 正文或只能访问一次的链接可能无法重放. 宿主在本机通过 URL 传递站点 Cookie, 请避免记录或分享完整的 scheme URL.
+仅接管 HTTP(S) 下载. 扩展先暂停浏览器任务, 等宿主确认后再取消并清除原记录. 宿主失败时恢复原任务, 保留另存为的文件名和位置. 宿主在本机通过 URL 传递站点 Cookie, 请避免记录或分享完整的 scheme URL.
 
 在项目根目录可用一条测试消息检查宿主, dry-run 会跳过启动 App. 输出应以 `0b 00 00 00` 开头, 后面是 `{"ok":true}`.
 

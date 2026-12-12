@@ -28,7 +28,9 @@ public enum Format {
         let progress = "\(bytes(Double(item.received))) / \(total)"
         switch item.status {
         case .downloading:
-            if let message = item.message { return "\(message) · \(progress)" }
+            if let message = item.message {
+                return item.bt != nil && item.size == 0 ? message : "\(message) · \(progress)"
+            }
             let speed = bytes(item.speed)
             // 服务器没给长度时只能显示已下多少
             guard item.size > 0 else { return "\(speed)/s · \(l.pick("已下", "downloaded")) \(bytes(Double(item.received)))" }

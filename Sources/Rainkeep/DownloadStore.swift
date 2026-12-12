@@ -70,6 +70,8 @@ final class DownloadStore {
     @ObservationIgnored var aria2: BTDaemon?
     @ObservationIgnored var btTransfers: [UUID: BTTransfer] = [:]
     @ObservationIgnored var btImports: [UUID: Task<Void, Error>] = [:]
+    /// 从列表移除后，等 aria2 停止、断点清理完成才从存盘移除。中途退出时可从暂停状态重试。
+    @ObservationIgnored private var pendingBTRemovals: [UUID: DownloadItem] = [:]
     @ObservationIgnored var watcher: FolderWatcher?
     /// 上次扫描时各文件夹、文件的 inode 对应哪个分类、任务；访达里改名、挪动后靠它认回来
     @ObservationIgnored var folderIDs: [UInt64: UUID] = [:]
@@ -325,7 +327,10 @@ final class DownloadStore {
     func clearCompleted() {
         let before = items.count
         for item in items where item.bt != nil && item.status == .completed && matches(item, selection) && !isMirrored(item) {
-            cleanBTFiles(item)
+            Task {
+                do { try await cleanBTFiles(item) }
+                catch { showToast(describe(error), long: true) }
+            }
         }
         items.removeAll { $0.status == .completed && matches($0, selection) && !isMirrored($0) }
         let cleared = before - items.count
@@ -350,8 +355,15 @@ final class DownloadStore {
         job?.cancel()
         let pendingImport = btImports.removeValue(forKey: id)
         pendingImport?.cancel()
-        headers[id] = nil
+        let requestHeaders = headers.removeValue(forKey: id)
         serverNames[id] = nil
+        if item.bt != nil, item.status != .completed {
+            var paused = item
+            paused.status = .paused
+            paused.speed = 0
+            paused.message = nil
+            pendingBTRemovals[id] = paused
+        }
         reschedule()
         if item.bt != nil {
             Task {
@@ -359,13 +371,15 @@ final class DownloadStore {
                 _ = await pendingImport?.result
                 do {
                     try await stopBT(id, removing: true)
-                    cleanBTFiles(item)
+                    try await cleanBTFiles(item)
+                    if pendingBTRemovals.removeValue(forKey: id) != nil { save() }
                 } catch {
-                    // RPC 未确认删除，保留任务和断点，用户可以再试。
-                    var retained = item
+                    guard var retained = pendingBTRemovals.removeValue(forKey: id) else {
+                        return showToast(describe(error), long: true)
+                    }
                     retained.status = .failed
-                    retained.speed = 0
-                    retained.message = describe(error)
+                    retained.message = language.pick("删除失败：", "Couldn't remove download: ") + describe(error)
+                    headers[id] = requestHeaders
                     items.append(retained)
                     reschedule()
                 }
@@ -377,11 +391,17 @@ final class DownloadStore {
         Task {
             // 等引擎停下、写完最后一次续传记录再删，免得删了又被写回来
             await job?.value
+            defer { removingDestinations.remove(destination) }
+            guard let url = item.url, DownloadEngine.hasCheckpoint(for: url, at: destination) else { return }
             let part = destination.appendingPathExtension("part")
             for file in [part, part.appendingPathExtension("json")] {
-                try? FileManager.default.removeItem(at: file)  // 文件可能本来就不存在
+                // unlink 不会递归删除恰好同名的文件夹。
+                if unlink(file.path) != 0 && errno != ENOENT {
+                    let error = NSError(domain: NSPOSIXErrorDomain, code: Int(errno))
+                    showToast(language.pick("删除断点失败：", "Couldn't remove partial download: ") + error.localizedDescription)
+                    return
+                }
             }
-            removingDestinations.remove(destination)
         }
     }
 
@@ -471,14 +491,47 @@ final class DownloadStore {
         return dir.appending(path: Naming.uniqueName(item.name, taken: takenNames(in: dir)))
     }
 
+    /// 排队或移动目录期间同名文件可能被占用。只有自己的断点能继续写，其他文件都要避让。
+    func httpDestination(_ proposed: URL, for id: UUID, source: URL) -> URL {
+        let dir = proposed.deletingLastPathComponent()
+        let name = proposed.lastPathComponent
+        if !FileManager.default.fileExists(atPath: proposed.path),
+           FileManager.default.fileExists(atPath: proposed.appendingPathExtension("part").path),
+           !reservedNames(in: dir, excluding: id).contains(where: { $0.caseInsensitiveCompare(name) == .orderedSame }) {
+            if DownloadEngine.hasCheckpoint(for: source, at: proposed) { return proposed }
+            if let item = items.first(where: { $0.id == id }),
+               item.bt == nil, item.status != .completed, item.url == source,
+               item.destination?.standardizedFileURL.path == proposed.standardizedFileURL.path {
+                do {
+                    if try DownloadEngine.discardBrokenCheckpoint(for: item) { return proposed }
+                } catch {
+                    showToast(language.pick("清理旧断点失败：", "Couldn't remove partial download: ") + error.localizedDescription)
+                }
+            }
+        }
+        return dir.appending(path: Naming.uniqueName(name, taken: takenNames(in: dir, excluding: id)))
+    }
+
     /// 成品、断点和仍在清理的路径都占用名字。
     func takenNames(in dir: URL, excluding id: UUID? = nil) -> Set<String> {
         let onDisk = (try? FileManager.default.contentsOfDirectory(atPath: dir.path)) ?? []  // 目录还没建时为空
+        return reservedNames(in: dir, excluding: id).union(onDisk).union(onDisk.compactMap(Naming.partialBaseName))
+    }
+
+    private func reservedNames(in dir: URL, excluding id: UUID?) -> Set<String> {
         let destinations = items.compactMap { $0.id == id ? nil : $0.destination } + removingDestinations
+        let directory = dir.standardizedFileURL.path
         let planned = destinations
-            .filter { $0.deletingLastPathComponent().path == dir.path }
+            .filter { $0.deletingLastPathComponent().standardizedFileURL.path == directory }
             .map(\.lastPathComponent)
-        return Set(onDisk + onDisk.compactMap(Naming.partialBaseName) + planned)
+        // 同一批任务分配名字时，前一个任务的断点可能还没落盘。
+        // 既不能把别人的成品当断点写，也不能把自己的成品放在别人的断点上。
+        var taken = Set(planned).union(planned.compactMap(Naming.partialBaseName))
+        for name in planned {
+            taken.insert(name + ".part")
+            taken.insert(name + ".part.json")
+        }
+        return taken
     }
 
     // MARK: 存盘
@@ -495,7 +548,8 @@ final class DownloadStore {
         do {
             try FileManager.default.createDirectory(at: stateFile.deletingLastPathComponent(),
                                                     withIntermediateDirectories: true)
-            let data = try SavedState(items: items, settings: settings, categories: categories, learner: learner).encoded()
+            let savedItems = items + pendingBTRemovals.values
+            let data = try SavedState(items: savedItems, settings: settings, categories: categories, learner: learner).encoded()
             try data.write(to: stateFile, options: .atomic)
         } catch {
             showToast(language.pick("保存任务列表失败：", "Couldn't save tasks: ") + error.localizedDescription)

@@ -64,6 +64,8 @@ private func rpcFixture(_ reply: @escaping @Sendable (String, [Any]) throws -> [
         let gid = try #require(params.first as? String)
         switch method {
         case "aria2.tellStatus":
+            let fields = try #require(params.last as? [String])
+            #expect(Set(["connections", "verifiedLength", "verifyIntegrityPending"]).isSubset(of: fields))
             var result: [String: Any] = ["gid": gid, "status": "complete", "completedLength": "6000000000",
                                          "totalLength": "6000000000", "downloadSpeed": "0"]
             if gid == "metadata" {
@@ -265,4 +267,30 @@ func aria2RetriesNetworkErrorsOnly(_ code: String) async throws {
     }
     let status = try await rpc.tellStatus("sample")
     #expect(Retry.isTransient(status.failure) == ["2", "6", "19", "29"].contains(code))
+    let missing = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+    let unchanged = status.failure(in: missing, language: .zh)
+    #expect(unchanged.localizedDescription == status.failure.localizedDescription)
+    #expect(Retry.isTransient(unchanged) == Retry.isTransient(status.failure))
+}
+
+@Test(arguments: ["17", "1"])
+func aria2LocalizesWriteFailureOnlyWhenDownloadLocationIsUnavailable(_ code: String) async throws {
+    let raw = "Write disk cache flush failure index=2928"
+    let rpc = rpcFixture { _, _ in
+        ["result": ["gid": "sample", "status": "error", "totalLength": "100", "completedLength": "20",
+                    "downloadSpeed": "0", "errorCode": code, "errorMessage": raw]]
+    }
+    let status = try await rpc.tellStatus("sample")
+    let files = FileManager.default
+    let root = files.temporaryDirectory.appending(path: UUID().uuidString)
+    let stage = root.appending(path: "downloads")
+    try files.createDirectory(at: stage, withIntermediateDirectories: true)
+    defer { try? files.removeItem(at: root) }
+    #expect(status.failure(in: stage, language: .zh).localizedDescription == raw)
+    try files.moveItem(at: stage, to: root.appending(path: "offline"))
+    let zh = status.failure(in: stage, language: .zh)
+    let en = status.failure(in: stage, language: .en)
+    #expect(zh.localizedDescription == "下载位置不可用，请检查磁盘后重试")
+    #expect(en.localizedDescription == "Download location unavailable. Check the drive and try again.")
+    #expect(!Retry.isTransient(zh))
 }

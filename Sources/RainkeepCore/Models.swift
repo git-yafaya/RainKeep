@@ -69,6 +69,8 @@ public struct DownloadItem: Identifiable, Codable, Sendable {
     public var speed: Double = 0
     /// 最终文件路径，添加时按当时的下载位置和分类定下
     public var destination: URL?
+    /// HTTP 临时文件的身份，旧存档和没有写过数据的任务没有这个字段。
+    public var partialFileID: PartialFileID?
     /// 失败原因或重试提示，显示在灰色小字里
     public var message: String?
     /// 用户自定义分类，nil 表示没归类
@@ -77,6 +79,8 @@ public struct DownloadItem: Identifiable, Codable, Sendable {
     public var features: [String]?
     /// 分类是按习惯自动归的；用户挪走时要给原分类扣票。老版本存的任务没有，当作 false
     public var autoSorted: Bool?
+    /// 下载中明确取消分类，交付时才挪回默认位置。浏览器另存为不设此标记。
+    public var ungroupOnCompletion: Bool?
     /// 名字是从链接猜的（浏览器没给），下完换成服务器给的名字。老版本存的任务没有，当作 false
     public var guessedName: Bool?
     /// 文件的 inode：拾雨没开时在访达里改名、挪动的文件，下次启动靠它认回来。老版本存的任务没有

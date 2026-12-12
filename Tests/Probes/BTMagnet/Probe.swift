@@ -95,7 +95,7 @@ enum Probe {
         var restored: Int64?
         var recoveredBeforeTraffic = false
         let keys = ["gid", "status", "completedLength", "downloadSpeed", "connections", "numSeeders",
-                    "verifiedLength", "verifyIntegrityPending", "bittorrent"]
+                    "verifiedLength", "verifyIntegrityPending", "bittorrent"] + (phase == .magnet ? ["bitfield"] : [])
         while ContinuousClock.now < start + .seconds(480) {
             try await Task.sleep(for: .milliseconds(200))
             guard let item = store.items.first(where: { $0.id == id }) else { throw CocoaError(.fileNoSuchFile) }
@@ -151,7 +151,10 @@ enum Probe {
             let fresh = payload && !verifying && live && count > 0
             var success = false
             switch phase {
-            case .magnet: success = payload && count > 0
+            case .magnet:
+                // 第一批字节可能还未凑够一个分片，Store 的进度也可能晚一轮才更新。
+                let hasPiece = (row["bitfield"] as? String)?.contains { $0.isHexDigit && $0 != "0" } == true
+                success = payload && hasPiece && min(count, item.received) > 0
             case .A: success = fresh && count >= exitAt
             case .B:
                 if payload, !verifying, !live, field("status") == "active", count >= baseline { recoveredBeforeTraffic = true }

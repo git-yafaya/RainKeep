@@ -1,0 +1,31 @@
+--- a/src/InitiatorMSEHandshakeCommand.cc
++++ b/src/InitiatorMSEHandshakeCommand.cc
+@@ -97,7 +97,7 @@
+         addCommandSelf();
+         return false;
+       }
+-      setTimeout(std::chrono::seconds(getOption()->getAsInt(PREF_BT_TIMEOUT)));
++      // 加密握手尚未完成，沿用建连超时，让静默连接及时让出名额。
+       mseHandshake_->initEncryptionFacility(true);
+       mseHandshake_->sendPublicKey();
+       sequence_ = INITIATOR_SEND_KEY_PENDING;
+--- a/src/PeerInteractionCommand.cc
++++ b/src/PeerInteractionCommand.cc
+@@ -307,8 +307,7 @@
+       }
+       disableWriteCheckSocket();
+       setReadCheckSocket(getSocket());
+-      // socket->setBlockingMode();
+-      setTimeout(std::chrono::seconds(getOption()->getAsInt(PREF_BT_TIMEOUT)));
++      // 发出握手时仍用建连超时，收到对端的握手后才切换为传输超时。
+       btInteractive_->initiateHandshake();
+       sequence_ = INITIATOR_WAIT_HANDSHAKE;
+       break;
+@@ -326,6 +325,7 @@
+         break;
+       }
+       btInteractive_->doPostHandshakeProcessing();
++      setTimeout(std::chrono::seconds(getOption()->getAsInt(PREF_BT_TIMEOUT)));
+       sequence_ = WIRED;
+       break;
+     }
