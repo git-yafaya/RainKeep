@@ -54,6 +54,7 @@ extension DownloadStore {
         if destination != items[i].destination {
             items[i].name = destination.lastPathComponent
             items[i].destination = destination
+            items[i].partialFileID = nil
             save()
         }
         var attempt = 0
@@ -108,8 +109,13 @@ extension DownloadStore {
     private func apply(_ progress: DownloadProgress, to id: UUID) {
         let now = ContinuousClock.now
         if let name = progress.serverName { serverNames[id] = name }
+        var newPartial = false
         update(id) { item in
             guard item.status == .downloading else { return }
+            if item.partialFileID != progress.partialFileID {
+                item.partialFileID = progress.partialFileID
+                newPartial = true
+            }
             item.received = progress.received
             item.size = progress.total ?? 0
             item.message = nil
@@ -121,6 +127,7 @@ extension DownloadStore {
             }
             speedSamples[id] = (now, progress.received)
         }
+        if newPartial { save() }
     }
 
     func finish(_ id: UUID) {
@@ -128,6 +135,7 @@ extension DownloadStore {
         headers[id] = nil
         update(id) {
             $0.status = .completed
+            $0.partialFileID = nil
             $0.received = max($0.received, $0.size)
             $0.size = $0.received
             $0.speed = 0

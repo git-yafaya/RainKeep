@@ -69,6 +69,8 @@ public struct DownloadItem: Identifiable, Codable, Sendable {
     public var speed: Double = 0
     /// 最终文件路径，添加时按当时的下载位置和分类定下
     public var destination: URL?
+    /// HTTP 临时文件的身份，旧存档和没有写过数据的任务没有这个字段。
+    public var partialFileID: PartialFileID?
     /// 失败原因或重试提示，显示在灰色小字里
     public var message: String?
     /// 用户自定义分类，nil 表示没归类

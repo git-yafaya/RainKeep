@@ -99,6 +99,77 @@ struct DownloadStoreTests {
         }
     }
 
+    @Test(arguments: ["损坏", "缺失", "链接不符", "旧记录"])
+    func restartsOwnPartialAtOriginalName(_ kind: String) throws {
+        try withStore { store, root in
+            let dest = root.appending(path: "book.txt")
+            let part = dest.appendingPathExtension("part")
+            let manifest = part.appendingPathExtension("json")
+            let response = try #require(HTTPURLResponse(url: source, statusCode: 200, httpVersion: nil,
+                                                       headerFields: ["Content-Length": "4", "ETag": "\"v1\""]))
+            let job = DownloadJob(url: source, destination: dest)
+            let resource = EngineResource(source, response)
+            let file = try EngineFile(job, resource: resource, ranged: true) { _ in }
+            _ = try file.write(Data([1, 2]), to: 0, requestedEnd: 4)
+            try file.checkpoint()
+            var task = DownloadItem(name: "book.txt", url: source, destination: dest, size: 4, received: 2, status: .paused)
+            if kind != "旧记录" { task.partialFileID = file.partialFileID }
+            store.items = [task]
+            store.save()
+            switch kind {
+            case "缺失": try files.removeItem(at: manifest)
+            case "损坏", "旧记录": try Data("{".utf8).write(to: manifest)
+            default:
+                let other = source.appending(path: "other")
+                let data = try Data(contentsOf: manifest)
+                var json = try #require(JSONSerialization.jsonObject(with: data) as? [String: Any])
+                var metadata = try #require(json["resource"] as? [String: Any])
+                metadata["url"] = other.absoluteString
+                json["resource"] = metadata
+                try JSONSerialization.data(withJSONObject: json).write(to: manifest)
+            }
+            let restored = DownloadStore(stateFile: store.stateFile)
+            let target = restored.httpDestination(dest, for: task.id, source: source)
+            #expect(target == dest)
+            #expect(!files.fileExists(atPath: part.path))
+            #expect(!files.fileExists(atPath: manifest.path))
+            let restarted = try EngineFile(job, resource: resource, ranged: true) { _ in }
+            #expect(restarted.claimRange(active: [])?.range == 0..<4)
+            _ = try restarted.write(Data([3, 4, 5, 6]), to: 0, requestedEnd: 4)
+            _ = try restarted.finish(at: target)
+            #expect(try Data(contentsOf: dest) == Data([3, 4, 5, 6]))
+        }
+    }
+
+    @Test(arguments: ["排队期间出现", "其他任务占用", "原文件被替换", "其他任务占用临时文件"])
+    func foreignPartialIsPreserved(_ kind: String) throws {
+        try withStore { store, root in
+            let dest = root.appending(path: "book.txt")
+            let part = dest.appendingPathExtension("part")
+            let manifest = part.appendingPathExtension("json")
+            var task = DownloadItem(name: "book.txt", url: source, destination: dest, size: 0)
+            if kind != "排队期间出现" {
+                try Data([1, 2]).write(to: part)
+                task.partialFileID = try #require(PartialFileID(at: part))
+                task.received = 2
+                task.status = .paused
+                if kind == "原文件被替换" {
+                    try files.moveItem(at: part, to: root.appending(path: "other"))
+                } else {
+                    let occupied = kind == "其他任务占用" ? dest : part
+                    store.items.append(DownloadItem(name: occupied.lastPathComponent, url: source, destination: occupied, size: 2))
+                }
+            }
+            store.items.append(task)
+            try Data([7, 8]).write(to: part)
+            try Data([9]).write(to: manifest)
+            let target = store.httpDestination(dest, for: task.id, source: source)
+            #expect(target.lastPathComponent == "book (1).txt")
+            #expect(try Data(contentsOf: part) == Data([7, 8]))
+            #expect(try Data(contentsOf: manifest) == Data([9]))
+        }
+    }
+
     @Test func newCategorySurvivesFirstScan() throws {
         try withStore { store, root in
             store.newCategory(parent: nil)
