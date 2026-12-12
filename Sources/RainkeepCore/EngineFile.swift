@@ -1,6 +1,23 @@
 // 按偏移写入临时文件，保存续传状态并交付最终文件。
 import Foundation
 
+/// 清单丢失时，用写入时打开的文件来辨认断点，避免清掉后来放在同一路径的文件。
+public struct PartialFileID: Codable, Equatable, Sendable {
+    private let device: dev_t
+    private let inode: ino_t
+
+    init(_ info: stat) {
+        device = info.st_dev
+        inode = info.st_ino
+    }
+
+    public init?(at url: URL) {
+        var info = stat()
+        guard lstat(url.path, &info) == 0, info.st_mode & S_IFMT == S_IFREG else { return nil }
+        self.init(info)
+    }
+}
+
 struct EngineSegment: Codable {
     let start: Int64
     var next: Int64
@@ -55,6 +72,34 @@ public extension DownloadEngine {
         let manifest = destination.appendingPathExtension("part").appendingPathExtension("json")
         return EngineState.load(from: manifest)?.resource.url == url
     }
+
+    /// 调用方已确认路径没有其他任务占用。这里只清理可确认归属、但清单不可用的断点。
+    static func discardBrokenCheckpoint(for item: DownloadItem) throws -> Bool {
+        guard let destination = item.destination, let source = item.url else { return false }
+        let part = destination.appendingPathExtension("part")
+        let manifest = part.appendingPathExtension("json")
+        var info = stat()
+        guard lstat(part.path, &info) == 0, info.st_mode & S_IFMT == S_IFREG else { return false }
+        let id = PartialFileID(info)
+        if let recorded = item.partialFileID {
+            guard recorded == id else { return false }
+        } else {
+            // 旧存档仅预留路径不能证明写过文件，至少要有与文件长度相符的下载进度。
+            guard item.received > 0, info.st_size == item.received else { return false }
+        }
+        if lstat(manifest.path, &info) == 0 {
+            guard info.st_mode & S_IFMT == S_IFREG else { return false }
+            let data = try Data(contentsOf: manifest)
+            if let saved = try? JSONDecoder().decode(EngineState.self, from: data) {
+                guard saved.resource.url != source, item.partialFileID != nil else { return false }
+            }
+            guard PartialFileID(at: part) == id else { return false }
+            guard unlink(manifest.path) == 0 else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
+        } else if errno != ENOENT { return false }
+        guard PartialFileID(at: part) == id else { return false }
+        guard unlink(part.path) == 0 else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
+        return true
+    }
 }
 
 // 同一把锁保护共享文件偏移、续传记录和进度回调的顺序。
@@ -62,6 +107,7 @@ final class EngineFile: @unchecked Sendable {
     private let part: URL
     private let manifest: URL
     private let handle: FileHandle
+    let partialFileID: PartialFileID
     private let lock = NSLock()
     private let progress: @Sendable (DownloadProgress) -> Void
     private var state: EngineState
@@ -90,6 +136,9 @@ final class EngineFile: @unchecked Sendable {
         }
         if !exists { try Data().write(to: part, options: .withoutOverwriting) }
         handle = try FileHandle(forWritingTo: part)
+        var info = stat()
+        guard fstat(handle.fileDescriptor, &info) == 0 else { throw CocoaError(.fileReadUnknown) }
+        partialFileID = PartialFileID(info)
         if exists, plan.first?.end != nil, let saved {
             let size = try handle.seekToEnd()
             if let size = Int64(exactly: size), saved.canResume(resource, fileSize: size) {
@@ -168,9 +217,7 @@ final class EngineFile: @unchecked Sendable {
 
     /// 访达移动目录后，打开的句柄仍指向原文件，但旧路径可能已经被别的文件占用。
     private func checkPartLocation() throws {
-        var opened = stat(), current = stat()
-        guard fstat(handle.fileDescriptor, &opened) == 0, lstat(part.path, &current) == 0,
-              opened.st_dev == current.st_dev, opened.st_ino == current.st_ino else {
+        guard PartialFileID(at: part) == partialFileID else {
             throw CocoaError(.fileNoSuchFile, userInfo: [NSFilePathErrorKey: part.path])
         }
     }
@@ -195,6 +242,6 @@ final class EngineFile: @unchecked Sendable {
 
     private func report() {
         let received = state.segments.reduce(Int64(0)) { $0 + ($1.next - $1.start) }
-        progress(DownloadProgress(received: received, total: state.resource.total))
+        progress(DownloadProgress(received: received, total: state.resource.total, partialFileID: partialFileID))
     }
 }

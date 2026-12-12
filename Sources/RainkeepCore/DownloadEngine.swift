@@ -19,6 +19,7 @@ public struct DownloadJob: Sendable {
 public struct DownloadProgress: Sendable {
     public var received: Int64
     public var total: Int64?
+    public var partialFileID: PartialFileID
     /// 服务器在 Content-Disposition 里给的文件名，没给是 nil
     public var serverName: String?
 }

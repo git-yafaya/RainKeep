@@ -493,24 +493,40 @@ final class DownloadStore {
 
     /// 排队或移动目录期间同名文件可能被占用。只有自己的断点能继续写，其他文件都要避让。
     func httpDestination(_ proposed: URL, for id: UUID, source: URL) -> URL {
-        if !FileManager.default.fileExists(atPath: proposed.path), DownloadEngine.hasCheckpoint(for: source, at: proposed) {
-            return proposed
-        }
         let dir = proposed.deletingLastPathComponent()
-        return dir.appending(path: Naming.uniqueName(proposed.lastPathComponent, taken: takenNames(in: dir, excluding: id)))
+        let name = proposed.lastPathComponent
+        if !FileManager.default.fileExists(atPath: proposed.path),
+           FileManager.default.fileExists(atPath: proposed.appendingPathExtension("part").path),
+           !reservedNames(in: dir, excluding: id).contains(where: { $0.caseInsensitiveCompare(name) == .orderedSame }) {
+            if DownloadEngine.hasCheckpoint(for: source, at: proposed) { return proposed }
+            if let item = items.first(where: { $0.id == id }),
+               item.bt == nil, item.status != .completed, item.url == source,
+               item.destination?.standardizedFileURL.path == proposed.standardizedFileURL.path {
+                do {
+                    if try DownloadEngine.discardBrokenCheckpoint(for: item) { return proposed }
+                } catch {
+                    showToast(language.pick("清理旧断点失败：", "Couldn't remove partial download: ") + error.localizedDescription)
+                }
+            }
+        }
+        return dir.appending(path: Naming.uniqueName(name, taken: takenNames(in: dir, excluding: id)))
     }
 
     /// 成品、断点和仍在清理的路径都占用名字。
     func takenNames(in dir: URL, excluding id: UUID? = nil) -> Set<String> {
         let onDisk = (try? FileManager.default.contentsOfDirectory(atPath: dir.path)) ?? []  // 目录还没建时为空
+        return reservedNames(in: dir, excluding: id).union(onDisk).union(onDisk.compactMap(Naming.partialBaseName))
+    }
+
+    private func reservedNames(in dir: URL, excluding id: UUID?) -> Set<String> {
         let destinations = items.compactMap { $0.id == id ? nil : $0.destination } + removingDestinations
+        let directory = dir.standardizedFileURL.path
         let planned = destinations
-            .filter { $0.deletingLastPathComponent().path == dir.path }
+            .filter { $0.deletingLastPathComponent().standardizedFileURL.path == directory }
             .map(\.lastPathComponent)
         // 同一批任务分配名字时，前一个任务的断点可能还没落盘。
         // 既不能把别人的成品当断点写，也不能把自己的成品放在别人的断点上。
-        let names = Set(onDisk + planned)
-        var taken = names.union(names.compactMap(Naming.partialBaseName))
+        var taken = Set(planned).union(planned.compactMap(Naming.partialBaseName))
         for name in planned {
             taken.insert(name + ".part")
             taken.insert(name + ".part.json")
