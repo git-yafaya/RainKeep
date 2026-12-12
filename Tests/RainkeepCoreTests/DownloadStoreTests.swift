@@ -22,7 +22,7 @@ struct DownloadStoreTests {
         try run(DownloadStore(stateFile: state), settings.downloadDir)
     }
 
-    @Test func categoryDeletionPreservesHiddenFilesAndCancelPreservesOrdinaryFiles() throws {
+    @Test func cancellingNewCategoryPreservesOrdinaryFile() throws {
         try withStore { store, root in
             let original = root.appending(path: store.language.pick("未命名分类", "Untitled Category"))
             try Data([1]).write(to: original)
@@ -31,17 +31,52 @@ struct DownloadStoreTests {
             #expect(store.folder(of: draft).path != original.path)
             store.cancelRename(draft)
             #expect(try Data(contentsOf: original) == Data([1]))
+        }
+    }
 
+    @Test func deletingCategoryWithOnlyHiddenFilesSurvivesRescan() throws {
+        try withStore { store, root in
             let folder = root.appending(path: "Project")
             try files.createDirectory(at: folder, withIntermediateDirectories: false)
-            let hidden = folder.appending(path: ".notes")
-            try Data([2]).write(to: hidden)
+            for name in [".DS_Store", "._book.txt", ".localized", ".notes"] {
+                try Data([2]).write(to: folder.appending(path: name))
+            }
             try Data([3]).write(to: folder.appending(path: "book.txt"))
             store.syncWithFolder()
             let category = try #require(store.categories.items.first)
             store.deleteCategory(category.id)
-            #expect(try Data(contentsOf: hidden) == Data([2]))
+            store.syncWithFolder()
+            #expect(!files.fileExists(atPath: folder.path))
+            #expect(store.categories.items.isEmpty)
             #expect(try Data(contentsOf: root.appending(path: "book.txt")) == Data([3]))
+        }
+    }
+
+    @Test(arguments: ["普通文件", "子目录", "符号链接"])
+    func deletingCategoryPreservesNonemptyFolder(_ kind: String) throws {
+        try withStore { store, root in
+            let folder = root.appending(path: "Project")
+            try files.createDirectory(at: folder, withIntermediateDirectories: false)
+            let hidden = folder.appending(path: ".localized")
+            try Data([2]).write(to: hidden)
+            store.syncWithFolder()
+            let category = try #require(store.categories.items.first)
+            // 上次扫描后才出现的文件不在可迁移的任务中，清理分类时必须保留。
+            let file = folder.appending(path: "keep.txt")
+            let child = folder.appending(path: ".child")
+            let link = folder.appending(path: ".link")
+            switch kind {
+            case "普通文件": try Data([4]).write(to: file)
+            case "子目录": try files.createDirectory(at: child, withIntermediateDirectories: false)
+            default: try files.createSymbolicLink(at: link, withDestinationURL: hidden)
+            }
+            store.deleteCategory(category.id)
+            #expect(try Data(contentsOf: hidden) == Data([2]))
+            switch kind {
+            case "普通文件": #expect(try Data(contentsOf: file) == Data([4]))
+            case "子目录": #expect(files.fileExists(atPath: child.path))
+            default: #expect(try files.destinationOfSymbolicLink(atPath: link.path) == hidden.path)
+            }
         }
     }
 

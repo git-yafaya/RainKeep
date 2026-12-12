@@ -148,19 +148,32 @@ extension DownloadStore {
         return true
     }
 
-    /// 只清理已知分类的空目录。由系统在删除时确认目录仍为空，保留隐藏文件和新放进来的文件。
+    /// 先确认整层都只剩隐藏普通文件，避免遇到普通文件、目录或链接时已删掉一部分。
     private func removeIfEmpty(_ folder: URL) {
-        if (try? FileManager.default.contentsOfDirectory(atPath: folder.path)) == [".DS_Store"] {
-            let fd = Darwin.open(folder.path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW)
-            if fd >= 0 {
-                defer { close(fd) }
-                var info = stat()
-                if fstatat(fd, ".DS_Store", &info, AT_SYMLINK_NOFOLLOW) == 0, info.st_mode & S_IFMT == S_IFREG {
-                    unlinkat(fd, ".DS_Store", 0)
-                }
+        let root = Darwin.open(settings.downloadDir.path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW)
+        guard root >= 0 else { return }
+        defer { close(root) }
+        let path = folder.pathComponents.dropFirst(settings.downloadDir.pathComponents.count).joined(separator: "/")
+        let fd = openat(root, path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW_ANY)
+        guard fd >= 0 else { return }
+        defer { close(fd) }
+        func isHiddenFile(_ name: String) -> Bool {
+            var info = stat()
+            guard fstatat(fd, name, &info, AT_SYMLINK_NOFOLLOW) == 0,
+                  info.st_mode & S_IFMT == S_IFREG else { return false }
+            return name.hasPrefix(".") || info.st_flags & UInt32(UF_HIDDEN) != 0
+        }
+        guard let names = try? FileManager.default.contentsOfDirectory(atPath: folder.path),
+              names.allSatisfy(isHiddenFile) else { return }
+        for name in names {
+            guard isHiddenFile(name) else { return }
+            if unlinkat(fd, name, 0) != 0 && errno != ENOENT {
+                let error = NSError(domain: NSPOSIXErrorDomain, code: Int(errno))
+                showToast(language.pick("删除隐藏文件失败：", "Couldn't delete hidden file: ") + error.localizedDescription)
+                return
             }
         }
-        guard rmdir(folder.path) != 0 else { return }
+        guard unlinkat(root, path, AT_REMOVEDIR) != 0 else { return }
         let code = errno
         guard ![ENOENT, ENOTEMPTY, ENOTDIR, EEXIST].contains(code) else { return }
         let error = NSError(domain: NSPOSIXErrorDomain, code: Int(code))
